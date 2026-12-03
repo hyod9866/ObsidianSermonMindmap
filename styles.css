@@ -2612,6 +2612,108 @@ body.theme-dark .smm-pi-hl-swatch {
   transform: scale(0.97);
 }
 
+/* 글자 서식 버튼 (B / I / U / S / 서식제거) & 드래그 글자색 팔레트 */
+.smm-pi-fmt-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.smm-pi-fmt-btn {
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: pointer;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.smm-pi-fmt-btn:hover {
+  border-color: var(--pi-accent);
+  background: var(--background-modifier-hover);
+}
+.smm-pi-fmt-btn.is-bold { font-weight: 800; }
+.smm-pi-fmt-btn.is-italic { font-style: italic; font-family: Georgia, serif; }
+.smm-pi-fmt-btn.is-underline { text-decoration: underline; }
+.smm-pi-fmt-btn.is-strike { text-decoration: line-through; }
+.smm-pi-fmt-btn.is-clear { font-size: 10.5px; font-weight: 600; color: var(--text-muted); }
+.smm-pi-fmt-btn.is-active {
+  background: color-mix(in srgb, var(--pi-accent, #2f6bff) 18%, var(--background-secondary));
+  border-color: var(--pi-accent, #2f6bff);
+  color: var(--pi-accent, #2f6bff);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pi-accent, #2f6bff) 30%, transparent);
+}
+.smm-pi-tc-swatch.is-active {
+  outline: 2px solid var(--pi-accent, #2f6bff);
+  outline-offset: 1px;
+  transform: scale(1.08);
+}
+
+/* 밑줄(<u>)과 취소선(<del>/<s>) 동시 적용 시 두 선이 모두 표시되도록 보정 */
+u del, del u, u s, s u {
+  text-decoration: underline line-through !important;
+}
+.smm-cm-bold, .smm-cm-bold * {
+  font-weight: var(--bold-weight, 700) !important;
+}
+.smm-cm-italic, .smm-cm-italic * {
+  font-style: italic !important;
+}
+.smm-cm-strike, .smm-cm-strike * {
+  text-decoration: line-through !important;
+}
+.smm-cm-strike u, u .smm-cm-strike {
+  text-decoration: underline line-through !important;
+}
+
+.smm-pi-tc-grid {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 3px;
+  align-items: center;
+}
+.smm-pi-tc-auto {
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+.smm-pi-tc-swatch {
+  width: 100%;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  padding: 0;
+}
+body.theme-dark .smm-pi-tc-swatch {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.smm-pi-tc-swatch:hover,
+.smm-pi-tc-auto:hover {
+  transform: scale(1.08);
+  border-color: var(--pi-accent);
+}
+.smm-pi-tc-picker {
+  width: 100%;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
 /* 노드 배경 음영 6색 × 3단계 매트릭스 */
 .smm-pi-shade-matrix {
   display: grid;
@@ -3039,18 +3141,33 @@ body.theme-dark .bible-compare-verse-num,
  *    대지 폰트(프리젠테이션 8)를 절대 사용하지 않고, 일반 본문 폰트(RIDIBatang 등)와 크기로 표시
  * ========================================================================= */
 
-/* 편집 화면에서 들여쓰기 된 줄 및 하위노드 기호(▶ 등)가 있는 줄은 본문 폰트 강제 */
+/* 편집 화면에서 들여쓰기 된 줄 및 하위노드 기호(▶ 등)가 있는 줄은 본문 폰트 유지 (인라인 굵게/색상은 보호) */
 .markdown-source-view.mod-cm6 .cm-line[class*="cm-indent-"].smm-ed-vline-strong,
 .markdown-source-view.mod-cm6 .cm-line[class*="HyperMD-list-line-"].smm-ed-vline-strong:not(.HyperMD-list-line-1),
 .markdown-source-view.mod-cm6 .cm-line:has(.smm-ed-vmark-sub),
 .markdown-source-view.mod-cm6 .cm-line:has(.smm-ed-vmark-sub) * {
   font-family: var(--font-text) !important;
-  font-weight: normal !important;
   font-size: var(--font-text-size, 1em) !important;
+}
+.markdown-source-view.mod-cm6 .cm-line[class*="cm-indent-"].smm-ed-vline-strong:not(.cm-strong),
+.markdown-source-view.mod-cm6 .cm-line[class*="HyperMD-list-line-"].smm-ed-vline-strong:not(.HyperMD-list-line-1),
+.markdown-source-view.mod-cm6 .cm-line:has(.smm-ed-vmark-sub) {
+  font-weight: normal !important;
+}
+.markdown-source-view.mod-cm6 .cm-line:has(.smm-ed-vmark-sub) .cm-strong,
+.markdown-source-view.mod-cm6 .cm-line:has(.smm-ed-vmark-sub) .cm-strong *,
+.markdown-source-view.mod-cm6 .cm-strong u,
+.markdown-source-view.mod-cm6 .cm-strong font,
+.markdown-rendered strong u,
+.markdown-rendered strong font {
+  font-weight: var(--bold-weight, 700) !important;
+}
+.markdown-source-view.mod-cm6 .cm-line:has(.smm-ed-vmark-sub),
+.markdown-source-view.mod-cm6 .cm-line:has(.smm-ed-vmark-sub) *:not(font):not([style*="color"]):not(.cm-highlight):not(.smm-hlc):not(mark) {
   color: var(--text-normal) !important;
 }
 
-/* 읽기 화면에서 하위 목록(li li, ul ul 등)이나 하위노드가 대지 폰트를 상속받지 않도록 차단 */
+/* 읽기 화면에서 하위 목록(li li, ul ul 등)이나 하위노드가 대지 폰트를 상속받지 않도록 차단 (인라인 굵게/색상은 보호) */
 .markdown-rendered .smm-ed-vline-strong > ul,
 .markdown-rendered .smm-ed-vline-strong > ol,
 .markdown-rendered li li,
@@ -3065,8 +3182,16 @@ body.theme-dark .bible-compare-verse-num,
 .smr-root .smr-flow .smr-vline:not(.smr-vd0):not(.smr-verse),
 .smr-root .smr-flow .smr-vline:not(.smr-vd0):not(.smr-verse) * {
   font-family: inherit !important;
-  font-weight: normal !important;
   font-size: inherit !important;
+}
+.markdown-rendered li li,
+.markdown-rendered li li .smm-rv-text-cell,
+.smr-root .smr-flow .smr-vline:not(.smr-vd0):not(.smr-verse) {
+  font-weight: normal !important;
+}
+.markdown-rendered li li *:not(font):not([style*="color"]):not(mark):not(.smm-hlc),
+.markdown-rendered li li .smm-rv-text-cell *:not(font):not([style*="color"]):not(mark):not(.smm-hlc),
+.smr-root .smr-flow .smr-vline:not(.smr-vd0):not(.smr-verse) *:not(font):not([style*="color"]):not(mark):not(.smm-hlc) {
   color: inherit !important;
 }
 

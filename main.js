@@ -872,6 +872,60 @@ function smmBuildColorHighlightExtension(plugin) {
     { decorations: (v) => v.decorations }
   );
 }
+
+function smmBuildInlineHtmlFormatExtension() {
+  let cmView, cmState;
+  try { cmView = require('@codemirror/view'); cmState = require('@codemirror/state'); } catch (e) { return null; }
+  if (!cmView || !cmState) return null;
+  const { ViewPlugin, Decoration } = cmView;
+  const { RangeSetBuilder } = cmState;
+  if (!ViewPlugin || !Decoration || !RangeSetBuilder) return null;
+  const RE = /(\*\*[^*\n]+?\*\*)|(~~[^~\n]+?~~)|((?:^|[^*])\*[^*\n]+?\*(?!\*))/g;
+  const build = (view) => {
+    const b = new RangeSetBuilder();
+    const marks = [];
+    try {
+      const doc = view.state.doc;
+      for (const { from, to } of view.visibleRanges) {
+        let pos = from;
+        while (pos <= to) {
+          const line = doc.lineAt(pos);
+          if (/<(?:u|font|span)\b/i.test(line.text)) {
+            RE.lastIndex = 0;
+            let m;
+            while ((m = RE.exec(line.text))) {
+              let raw = m[0];
+              let offset = 0;
+              let cls = '';
+              if (m[1]) { cls = 'smm-cm-bold'; }
+              else if (m[2]) { cls = 'smm-cm-strike'; }
+              else if (m[3]) {
+                if (!raw.startsWith('*')) { offset = 1; raw = raw.slice(1); }
+                cls = 'smm-cm-italic';
+              }
+              if (cls && /<(?:u|font|span)\b/i.test(raw)) {
+                const start = line.from + m.index + offset;
+                marks.push({ from: start, to: start + raw.length, cls });
+              }
+            }
+          }
+          if (line.to + 1 <= pos) break;
+          pos = line.to + 1;
+        }
+      }
+      marks.sort((a, c) => a.from - c.from || a.to - c.to);
+      for (const mk of marks) b.add(mk.from, mk.to, Decoration.mark({ class: mk.cls }));
+    } catch (e) { /* 무시 */ }
+    return b.finish();
+  };
+  return ViewPlugin.fromClass(
+    class {
+      constructor(view) { this.decorations = build(view); }
+      update(u) { if (u.docChanged || u.viewportChanged) this.decorations = build(u.view); }
+    },
+    { decorations: (v) => v.decorations }
+  );
+}
 function renderInline(raw) {
   let t = raw;
   let prefixHtml = '';
@@ -900,6 +954,13 @@ function renderInline(raw) {
   t = t.replace(/(^|[^_\w])_([^_]+)_/g, '$1<em>$2</em>');
   t = t.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   t = t.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, '<u>$1</u>');
+  for (let pass = 0; pass < 3; pass++) {
+    const next = t
+      .replace(/&lt;font\s+color=(?:&quot;|&#39;)([#a-zA-Z0-9(),.\s]+)(?:&quot;|&#39;)&gt;([\s\S]*?)&lt;\/font&gt;/gi, '<span style="color:$1">$2</span>')
+      .replace(/&lt;span\s+style=(?:&quot;|&#39;)color\s*:\s*([#a-zA-Z0-9(),.\s]+);?(?:&quot;|&#39;)&gt;([\s\S]*?)&lt;\/span&gt;/gi, '<span style="color:$1">$2</span>');
+    if (next === t) break;
+    t = next;
+  }
   t = t.replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, '<span class="smm-link">$2</span>');
   t = t.replace(/!?\[\[([^\]]+)\]\]/g, '<span class="smm-link">$1</span>');
   t = t.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<span class="smm-link">$1</span>');
@@ -1689,7 +1750,7 @@ function escXml(s) {
 
 /* ========== 인라인 파싱 → 런 ========== */
 
-const INLINE_RX = /(\*\*[^*]+\*\*|==[^=\n]+==|<u>[\s\S]*?<\/u>|~~[^~\n]+~~|<font\s+color="[^"]+">[\s\S]*?<\/font>|\{[가-힣a-zA-Z]+:[^}\n]+\}|\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\](?!\(|\])|<br\s*\/?>|`[^`\n]+`)/g;
+const INLINE_RX = /(\*\*[^*]+\*\*|\*[^*\n]+\*|==[^=\n]+==|<u>[\s\S]*?<\/u>|~~[^~\n]+~~|<font\s+color="[^"]+">[\s\S]*?<\/font>|<span\s+style="color:\s*[^"]+">[\s\S]*?<\/span>|\{[가-힣a-zA-Z]+:[^}\n]+\}|\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\](?!\(|\])|<br\s*\/?>|`[^`\n]+`)/g;
 
 function parseInlineRuns(text, base) {
   const runs = [];
@@ -1701,6 +1762,8 @@ function parseInlineRuns(text, base) {
     const tok = m[0];
     if (tok.startsWith('**')) {
       runs.push(...parseInlineRuns(tok.slice(2, -2), Object.assign({}, base, { bold: true }))); // 안쪽 서식(==강조== 등)도 해석
+    } else if (tok.startsWith('*') && !tok.startsWith('**')) {
+      runs.push(...parseInlineRuns(tok.slice(1, -1), Object.assign({}, base, { italic: true })));
     } else if (tok.startsWith('==')) {
       let inner = tok.slice(2, -2);
       let shade; // 워드 형광펜(원색)은 너무 강해서 화면과 같은 연한 음영으로 표시. 지정 없으면 기본 연노랑(FEF2A0)
@@ -1720,9 +1783,9 @@ function parseInlineRuns(text, base) {
       runs.push(...parseInlineRuns(tok.slice(3, -4), Object.assign({}, base, { underline: true })));
     } else if (tok.startsWith('~~')) {
       runs.push(...parseInlineRuns(tok.slice(2, -2), Object.assign({}, base, { strike: true })));
-    } else if (tok.startsWith('<font')) {
-      const cm = tok.match(/color="([^"]+)"/);
-      const inner = tok.replace(/^<font[^>]*>/, '').replace(/<\/font>$/, '');
+    } else if (tok.startsWith('<font') || tok.startsWith('<span')) {
+      const cm = tok.match(/(?:color="|color:\s*)([#a-zA-Z0-9]+)[";]/i);
+      const inner = tok.replace(/^<(?:font|span)[^>]*>/i, '').replace(/<\/(?:font|span)>$/i, '');
       let col = cm ? cm[1].trim() : '';
       const NAMED = { red: 'EE0000', blue: '0000FF', green: '2E7D32', orange: 'BF4E14', navy: '002060', purple: '7030A0' };
       if (col.startsWith('#')) col = col.slice(1);
@@ -1755,6 +1818,7 @@ function runXml(r, cfg) {
   const font = smmWordFontName(r.font || (cfg && cfg.docxFontBody) || M_FONT_BODY);
   p.push(`<w:rFonts w:ascii="${escXml(font)}" w:eastAsia="${escXml(font)}" w:hAnsi="${escXml(font)}"/>`);
   if (r.bold !== false && !(cfg && cfg._noBoldFamilies && cfg._noBoldFamilies.has(font))) p.push('<w:b/><w:bCs/>');
+  if (r.italic) p.push('<w:i/><w:iCs/>');
   if (r.underline) p.push('<w:u w:val="single"/>');
   if (r.strike) p.push('<w:strike/>');
   if (r.color) p.push(`<w:color w:val="${r.color}"/>`);
@@ -5888,6 +5952,140 @@ class SmmPagesInspector {
     smmToggleHighlight(ed, colorKey);
   }
 
+  runInlineFormat(type) {
+    const applyStr = (txt) => {
+      if (type === 'clear') return smmClearInlineFormatting(txt);
+      const map = { bold: ['**', '**'], italic: ['*', '*'], underline: ['<u>', '</u>'], strike: ['~~', '~~'] };
+      const pair = map[type];
+      if (!pair) return txt;
+      const t = String(txt || '').trim();
+      if (!t) return txt;
+      const isWrapped = type === 'italic'
+        ? (t.startsWith('*') && !t.startsWith('**') && t.endsWith('*') && !t.endsWith('**') && t.length >= 2)
+        : (t.startsWith(pair[0]) && t.endsWith(pair[1]) && t.length >= pair[0].length + pair[1].length);
+      return isWrapped ? t.slice(pair[0].length, -pair[1].length) : smmNormalizeInlineOrder(pair[0] + t + pair[1]);
+    };
+
+    const mmv = this.getTargetMindmapView();
+    if (mmv && mmv.doc && Array.isArray(mmv.doc.lines)) {
+      if (mmv.editing && mmv._editEl) {
+        const selObj = window.getSelection();
+        if (selObj && selObj.rangeCount && mmv._editEl.contains(selObj.getRangeAt(0).commonAncestorContainer)) {
+          const r = selObj.getRangeAt(0);
+          const selectedText = r.toString();
+          if (selectedText) {
+            const rep = applyStr(selectedText);
+            r.deleteContents();
+            const tn = document.createTextNode(rep);
+            r.insertNode(tn);
+            const r2 = document.createRange();
+            r2.selectNodeContents(tn);
+            selObj.removeAllRanges();
+            selObj.addRange(r2);
+            return;
+          }
+        }
+      }
+      const selNode = typeof mmv.selectedNode === 'function' ? mmv.selectedNode() : null;
+      if (selNode && selNode.kind !== 'root' && typeof selNode.line === 'number') {
+        const lines = mmv.doc.lines.slice();
+        const shadeSuffix = (selNode.shade && selNode.shade.token) ? (' ' + selNode.shade.token) : '';
+        if (selNode.kind === 'body') {
+          const ind = selNode.bodyIndent || '';
+          const cnt = selNode.endLine - selNode.line + 1;
+          const splitted = selNode.text.split('\n').map((l) => (l.trim() === '' ? '' : ind + applyStr(l)));
+          if (shadeSuffix && splitted.length > 0) splitted[splitted.length - 1] += shadeSuffix;
+          lines.splice(selNode.line, cnt, ...splitted);
+        } else {
+          lines[selNode.line] = linePrefix(selNode) + applyStr(selNode.text) + shadeSuffix;
+        }
+        mmv.applyLines(lines, { selectLine: selNode.line });
+        return;
+      }
+    }
+
+    const ed = this.getTargetEditor();
+    if (!ed) {
+      new Notice('편집 중인 설교문(마크다운) 화면이나 마인드맵 노드를 먼저 클릭해 주세요.');
+      return;
+    }
+    if (type === 'clear') {
+      const sel = ed.getSelection();
+      if (sel) {
+        ed.replaceSelection(smmClearInlineFormatting(sel));
+      } else {
+        const cur = ed.getCursor();
+        const line = ed.getLine(cur.line);
+        ed.replaceRange(smmClearInlineFormatting(line), { line: cur.line, ch: 0 }, { line: cur.line, ch: line.length });
+      }
+      return;
+    }
+    smmToggleInlineWrapper(ed, type);
+    this.updateActiveFormatState();
+  }
+
+  updateActiveFormatState() {
+    if (!this.el || !this._fmtBtns) return;
+    const ed = this.getTargetEditor();
+    const st = smmDetectActiveFormats(ed);
+    for (const k of ['bold', 'italic', 'underline', 'strike']) {
+      if (this._fmtBtns[k]) this._fmtBtns[k].classList.toggle('is-active', !!st[k]);
+    }
+    if (this._tcSwatches) {
+      for (const [hex, btn] of Object.entries(this._tcSwatches)) {
+        btn.classList.toggle('is-active', !!st.color && st.color === hex);
+      }
+    }
+  }
+
+  runTextColor(hexOrClear) {
+    const mmv = this.getTargetMindmapView();
+    if (mmv && mmv.doc && Array.isArray(mmv.doc.lines)) {
+      if (mmv.editing && mmv._editEl) {
+        const selObj = window.getSelection();
+        if (selObj && selObj.rangeCount && mmv._editEl.contains(selObj.getRangeAt(0).commonAncestorContainer)) {
+          const r = selObj.getRangeAt(0);
+          const selectedText = r.toString();
+          if (selectedText) {
+            const rep = smmApplyTextColorToText(selectedText, hexOrClear);
+            r.deleteContents();
+            const tn = document.createTextNode(rep);
+            r.insertNode(tn);
+            const r2 = document.createRange();
+            r2.selectNodeContents(tn);
+            selObj.removeAllRanges();
+            selObj.addRange(r2);
+            return;
+          }
+        }
+      }
+      const selNode = typeof mmv.selectedNode === 'function' ? mmv.selectedNode() : null;
+      if (selNode && selNode.kind !== 'root' && typeof selNode.line === 'number') {
+        const lines = mmv.doc.lines.slice();
+        const shadeSuffix = (selNode.shade && selNode.shade.token) ? (' ' + selNode.shade.token) : '';
+        if (selNode.kind === 'body') {
+          const ind = selNode.bodyIndent || '';
+          const cnt = selNode.endLine - selNode.line + 1;
+          const splitted = selNode.text.split('\n').map((l) => (l.trim() === '' ? '' : ind + smmApplyTextColorToText(l, hexOrClear)));
+          if (shadeSuffix && splitted.length > 0) splitted[splitted.length - 1] += shadeSuffix;
+          lines.splice(selNode.line, cnt, ...splitted);
+        } else {
+          lines[selNode.line] = linePrefix(selNode) + smmApplyTextColorToText(selNode.text, hexOrClear) + shadeSuffix;
+        }
+        mmv.applyLines(lines, { selectLine: selNode.line });
+        return;
+      }
+    }
+
+    const ed = this.getTargetEditor();
+    if (!ed) {
+      new Notice('편집 중인 설교문(마크다운) 화면이나 마인드맵 노드를 먼저 클릭해 주세요.');
+      return;
+    }
+    smmApplyTextColor(ed, hexOrClear);
+    this.updateActiveFormatState();
+  }
+
   open(editor) {
     if (editor) this.lastEditor = editor;
     else this.getTargetEditor();
@@ -5921,13 +6119,35 @@ class SmmPagesInspector {
     this.renderBody();
 
     document.body.appendChild(el);
+    if (!this._onSelectionSync) {
+      this._onSelectionSync = () => {
+        if (this._selRaf) cancelAnimationFrame(this._selRaf);
+        this._selRaf = requestAnimationFrame(() => {
+          this._selRaf = null;
+          this.updateActiveFormatState();
+        });
+      };
+    }
     window.addEventListener('keydown', this._onKeyDown, true);
     window.addEventListener('pointerdown', this._onOutsideDown, true);
+    document.addEventListener('selectionchange', this._onSelectionSync, true);
+    window.addEventListener('keyup', this._onSelectionSync, true);
+    window.addEventListener('mouseup', this._onSelectionSync, true);
+    this.updateActiveFormatState();
   }
 
   close() {
     window.removeEventListener('keydown', this._onKeyDown, true);
     window.removeEventListener('pointerdown', this._onOutsideDown, true);
+    if (this._onSelectionSync) {
+      document.removeEventListener('selectionchange', this._onSelectionSync, true);
+      window.removeEventListener('keyup', this._onSelectionSync, true);
+      window.removeEventListener('mouseup', this._onSelectionSync, true);
+    }
+    if (this._selRaf) {
+      cancelAnimationFrame(this._selRaf);
+      this._selRaf = null;
+    }
     if (this.el) {
       this.el.remove();
       this.el = null;
@@ -6333,6 +6553,50 @@ class SmmPagesInspector {
     clearOutlineBtn.title = '숫자·글머리 기호 제거 (기본 ✓ 대지로 복귀)';
     clearOutlineBtn.onclick = () => this.runOutlineOnEditorLines(null);
 
+    // 2-2. 글자 서식 (굵게 · 기울임 · 밑줄 · 취소선 · 서식제거) + 드래그 글자색
+    const secFmt = container.createDiv({ cls: 'smm-pi-section' });
+    const headFmt = secFmt.createDiv({ cls: 'smm-pi-sec-head' });
+    headFmt.createSpan({ text: '글자 서식 · 글자 색' });
+
+    this._fmtBtns = {};
+    this._tcSwatches = {};
+    const fmtRow = secFmt.createDiv({ cls: 'smm-pi-fmt-row' });
+    const fmtBtns = [
+      { id: 'bold', label: 'B', title: '굵게 (**텍스트**)', cls: 'is-bold' },
+      { id: 'italic', label: 'I', title: '기울임 (*텍스트*)', cls: 'is-italic' },
+      { id: 'underline', label: 'U', title: '밑줄 (<u>텍스트</u>)', cls: 'is-underline' },
+      { id: 'strike', label: 'S', title: '취소선 (~~텍스트~~)', cls: 'is-strike' },
+      { id: 'clear', label: '서식제거', title: '선택 글자(미선택 시 현재 줄)의 굵게·기울임·밑줄·취소선·형광펜·글자색 일괄 제거', cls: 'is-clear' },
+    ];
+    for (const fb of fmtBtns) {
+      const b = fmtRow.createEl('button', { cls: `smm-pi-fmt-btn ${fb.cls}`, text: fb.label });
+      b.title = fb.title;
+      b.onclick = () => this.runInlineFormat(fb.id);
+      this._fmtBtns[fb.id] = b;
+    }
+
+    const tcRow = secFmt.createDiv({ cls: 'smm-pi-tc-grid' });
+    const autoColorBtn = tcRow.createEl('button', { cls: 'smm-pi-tc-auto', text: '가' });
+    autoColorBtn.title = '자동 (글자색 해제)';
+    autoColorBtn.onclick = () => this.runTextColor('clear');
+
+    const textColors = [
+      '#000000', '#C00000', '#FF0000', '#E36C09', '#BF4E14',
+      '#2E7D32', '#0070C0', '#002060', '#7030A0', '#595959',
+    ];
+    for (const hex of textColors) {
+      const sw = tcRow.createEl('button', { cls: 'smm-pi-tc-swatch' });
+      sw.style.background = hex;
+      sw.title = `글자색 ${hex} 적용`;
+      sw.onclick = () => this.runTextColor(hex);
+      this._tcSwatches[hex.toUpperCase()] = sw;
+    }
+    const customColorInp = tcRow.createEl('input', { cls: 'smm-pi-tc-picker', type: 'color' });
+    customColorInp.value = '#C00000';
+    customColorInp.title = '다른 색 직접 선택';
+    customColorInp.onchange = () => this.runTextColor(customColorInp.value);
+    this.updateActiveFormatState();
+
     // 3. 단어 강조색 (==text== 형광펜)
     const secHl = container.createDiv({ cls: 'smm-pi-section' });
     const headHl = secHl.createDiv({ cls: 'smm-pi-sec-head' });
@@ -6387,51 +6651,6 @@ class SmmPagesInspector {
         };
       }
     }
-
-    // 5. 대지(✓) 줄 전체 서식 (글꼴 · 크기 · 기호색 · 문장색)
-    const secStrong = container.createDiv({ cls: 'smm-pi-section' });
-    const headStrong = secStrong.createDiv({ cls: 'smm-pi-sec-head' });
-    headStrong.createSpan({ text: '대지(✓) 줄 문장 · 기호 스타일' });
-    headStrong.createSpan({ cls: 'smm-pi-sec-sub', text: isDark ? '🌙 다크 기준' : '☀️ 라이트 기준' });
-
-    const rFont = secStrong.createDiv({ cls: 'smm-pi-row' });
-    rFont.createSpan({ cls: 'smm-pi-label', text: '대지 줄 글꼴' });
-    const cFont = rFont.createDiv({ cls: 'smm-pi-controls' });
-    this.createFontSelect(cFont, 'markLineFont', '본문 글꼴 그대로');
-
-    const rSize = secStrong.createDiv({ cls: 'smm-pi-row' });
-    rSize.createSpan({ cls: 'smm-pi-label', text: '대지 줄 글자 크기 (px)' });
-    const cSize = rSize.createDiv({ cls: 'smm-pi-controls' });
-    const stMarkSize = this.createStepper(cSize, {
-      value: s.markLineSize,
-      placeholder: `기본 ${effBodyPx}`,
-      step: 1,
-      min: 10,
-      max: 60,
-      onChange: async (v) => {
-        s.markLineSize = v;
-        await this.saveAndRefresh(false);
-      },
-    });
-    const rstMarkSize = cSize.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
-    rstMarkSize.title = `기본 크기(${effBodyPx}px)로 초기화`;
-    rstMarkSize.onclick = async () => {
-      s.markLineSize = '';
-      stMarkSize.setValue('');
-      await this.saveAndRefresh(false);
-    };
-
-    const rColor = secStrong.createDiv({ cls: 'smm-pi-row' });
-    rColor.createSpan({ cls: 'smm-pi-label', text: '기호 색 / 줄 글자색' });
-    const cColor = rColor.createDiv({ cls: 'smm-pi-controls' });
-    cColor.createSpan({ cls: 'smm-pi-sec-sub', text: '기호' });
-    this.createColorControl(cColor, 'markStrongColor', 'BF4E14', 'BF4E14');
-    cColor.createSpan({ cls: 'smm-pi-sec-sub', text: '문장' });
-    if (isDark) {
-      this.createColorControl(cColor, 'markStrongTextColor', 'E8D9A0', 'E8D9A0');
-    } else {
-      this.createColorControl(cColor, 'markStrongLightTextColor', '', this.getDefaultNormalHex());
-    }
   }
 
   /* ---------------- 탭 2: 🔤 글자·제목 ---------------- */
@@ -6453,11 +6672,17 @@ class SmmPagesInspector {
       }
     };
 
-    // 1. 본문 크기 · 행간 · 여백
+    // 1. 본문 글꼴 · 크기 · 행간 · 여백
     const secSpace = container.createDiv({ cls: 'smm-pi-section' });
     const headSpace = secSpace.createDiv({ cls: 'smm-pi-sec-head' });
-    headSpace.createSpan({ text: '본문 크기 · 행간 · 여백' });
+    headSpace.createSpan({ text: '본문 글꼴 · 크기 · 행간 · 여백' });
     headSpace.createSpan({ cls: 'smm-pi-sec-sub', text: '전체 설교문' });
+
+    // 본문 전용 글꼴 (비어있으면 옵시디언 외형 기본 글꼴 그대로 유지)
+    const rBFont = secSpace.createDiv({ cls: 'smm-pi-row' });
+    rBFont.createSpan({ cls: 'smm-pi-label', text: '본문 전용 글꼴' });
+    const cBFont = rBFont.createDiv({ cls: 'smm-pi-controls' });
+    this.createFontSelect(cBFont, 'rdFontBody', '옵시디언 기본 글꼴');
 
     // 본문 기본 크기
     const rBodySz = secSpace.createDiv({ cls: 'smm-pi-row' });
@@ -6683,6 +6908,51 @@ class SmmPagesInspector {
     rQCol.createSpan({ cls: 'smm-pi-label', text: '> 인용문 글자색' });
     const cQCol = rQCol.createDiv({ cls: 'smm-pi-controls' });
     this.createColorControl(cQCol, isDark ? 'edColorDarkQuote' : 'edColorQuote', '', isDark ? '7FB0FF' : '00558A');
+
+    // 4. 대지(✓) 줄 전체 서식 (글꼴 · 크기 · 기호색 · 문장색)
+    const secStrong = container.createDiv({ cls: 'smm-pi-section' });
+    const headStrong = secStrong.createDiv({ cls: 'smm-pi-sec-head' });
+    headStrong.createSpan({ text: '대지(✓) 줄 문장 · 기호 스타일' });
+    headStrong.createSpan({ cls: 'smm-pi-sec-sub', text: isDark ? '🌙 다크 기준' : '☀️ 라이트 기준' });
+
+    const rFont = secStrong.createDiv({ cls: 'smm-pi-row' });
+    rFont.createSpan({ cls: 'smm-pi-label', text: '대지 줄 글꼴' });
+    const cFont = rFont.createDiv({ cls: 'smm-pi-controls' });
+    this.createFontSelect(cFont, 'markLineFont', '본문 글꼴 그대로');
+
+    const rSize = secStrong.createDiv({ cls: 'smm-pi-row' });
+    rSize.createSpan({ cls: 'smm-pi-label', text: '대지 줄 글자 크기 (px)' });
+    const cSize = rSize.createDiv({ cls: 'smm-pi-controls' });
+    const stMarkSize = this.createStepper(cSize, {
+      value: s.markLineSize,
+      placeholder: `기본 ${effBodyPx}`,
+      step: 1,
+      min: 10,
+      max: 60,
+      onChange: async (v) => {
+        s.markLineSize = v;
+        await this.saveAndRefresh(false);
+      },
+    });
+    const rstMarkSize = cSize.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
+    rstMarkSize.title = `기본 크기(${effBodyPx}px)로 초기화`;
+    rstMarkSize.onclick = async () => {
+      s.markLineSize = '';
+      stMarkSize.setValue('');
+      await this.saveAndRefresh(false);
+    };
+
+    const rColor = secStrong.createDiv({ cls: 'smm-pi-row' });
+    rColor.createSpan({ cls: 'smm-pi-label', text: '기호 색 / 줄 글자색' });
+    const cColor = rColor.createDiv({ cls: 'smm-pi-controls' });
+    cColor.createSpan({ cls: 'smm-pi-sec-sub', text: '기호' });
+    this.createColorControl(cColor, 'markStrongColor', 'BF4E14', 'BF4E14');
+    cColor.createSpan({ cls: 'smm-pi-sec-sub', text: '문장' });
+    if (isDark) {
+      this.createColorControl(cColor, 'markStrongTextColor', 'E8D9A0', 'E8D9A0');
+    } else {
+      this.createColorControl(cColor, 'markStrongLightTextColor', '', this.getDefaultNormalHex());
+    }
   }
 
   /* ---------------- 탭 3: ⚙️ 기호·연동 ---------------- */
@@ -9692,15 +9962,24 @@ function smmCaretCss(s) {
 
 function smmGlobalHeadFontCss(s) {
   let css = '';
+  const bodyF = String((s && s.rdFontBody) || '').trim();
   const f = String((s && s.rdFontHead) || '').trim();
   const rvH = '.markdown-rendered:not(.smr-flow):not(.smm-probe-holder)';
+  if (bodyF) {
+    const bst = smmFontStack(bodyF, 'rdbody');
+    const bstSafeVar = bst.replace(/,\s*var\(--font-text\)\s*$/i, ', -apple-system, BlinkMacSystemFont, sans-serif');
+    const cmLineBody = '.markdown-source-view.mod-cm6 .cm-line:not([class*="HyperMD-header"]):not(.smm-ed-verse):not(.smm-ed-vline-strong):not(.HyperMD-codeblock)';
+    const rvBodySel = `${rvH},${rvH} p:not(.smm-ed-vline-strong),${rvH} li:not(.smm-ed-verse):not(.smm-ed-vline-strong)`;
+    css += `.markdown-source-view.mod-cm6,.markdown-source-view.mod-cm6 .cm-scroller,.markdown-source-view.mod-cm6 .cm-content,${rvH}{--font-text:${bstSafeVar} !important;}` +
+      `.markdown-source-view.mod-cm6 .cm-scroller,.markdown-source-view.mod-cm6 .cm-content,${cmLineBody},${cmLineBody} *:not(.cm-inline-code):not(.cm-formatting-code):not(code):not(.smm-verse-ref):not(.smm-ed-vmark),${rvBodySel}{font-family:${bstSafeVar} !important;}\n`;
+  }
   if (f) {
     const st = smmFontStack(f, 'rdhead');
     css += `.markdown-source-view.mod-cm6 .cm-line[class*="HyperMD-header"]{font-family:${st} !important;}` +
       `${rvH} h1,${rvH} h2,${rvH} h3,${rvH} h4,${rvH} h5,${rvH} h6{font-family:${st} !important;}`;
   }
   // 편집 화면 및 기본 읽기 보기의 제목 1~6단계 글자 크기(px) 및 색상 (밝은 테마 / 다크 모드)
-  // ==TEXT== 하이라이트(.cm-highlight, .smm-hlc, mark)와 충돌하지 않도록 줄 자체 및 하이라이트 제외 하위요소에 적용
+  // ==TEXT== 하이라이트(.cm-highlight, .smm-hlc, mark) 및 인라인 글자색(<font>, <span style="color:">)과 충돌하지 않도록 보호
   for (let lv = 1; lv <= 6; lv++) {
     const hPx = smmNumOr(s && s['edSizeH' + lv], 0);
     if (hPx > 0) {
@@ -9712,15 +9991,15 @@ function smmGlobalHeadFontCss(s) {
     const cDark = smmHexOr(s && s['edColorDarkH' + lv], '');
     if (cLight) {
       css += `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.HyperMD-header-${lv},` +
-        `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.HyperMD-header-${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark),` +
+        `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.HyperMD-header-${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(font):not([style*="color"]),` +
         `body:not(.theme-dark) ${rvH} h${lv},` +
-        `body:not(.theme-dark) ${rvH} h${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark){color:#${cLight} !important;}\n`;
+        `body:not(.theme-dark) ${rvH} h${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(font):not([style*="color"]){color:#${cLight} !important;}\n`;
     }
     if (cDark) {
       css += `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.HyperMD-header-${lv},` +
-        `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.HyperMD-header-${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark),` +
+        `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.HyperMD-header-${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(font):not([style*="color"]),` +
         `body.theme-dark ${rvH} h${lv},` +
-        `body.theme-dark ${rvH} h${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark){color:#${cDark} !important;}\n`;
+        `body.theme-dark ${rvH} h${lv} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(font):not([style*="color"]){color:#${cDark} !important;}\n`;
     }
   }
   return css;
@@ -9761,15 +10040,15 @@ function smmEditorVerseCss(s) {
   const vDark = smmHexOr(s && s.edColorDarkVerse, '');
   if (vLight) {
     css += `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-verse,` +
-      `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref),` +
+      `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(font):not([style*="color"]),` +
       `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-verse,` +
-      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref){color:#${vLight} !important;}\n`;
+      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(font):not([style*="color"]){color:#${vLight} !important;}\n`;
   }
   if (vDark) {
     css += `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-verse,` +
-      `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref),` +
+      `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(font):not([style*="color"]),` +
       `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-verse,` +
-      `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref){color:#${vDark} !important;}\n`;
+      `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-verse *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(font):not([style*="color"]){color:#${vDark} !important;}\n`;
   }
 
   // 2. 인용문(>) 글자 색상 (밝은 테마 / 다크 모드)
@@ -12584,6 +12863,8 @@ class SermonMindmapPlugin extends Plugin {
       this.register(() => { const st = document.getElementById('smm-hl-style'); if (st) st.remove(); });
       const hlExt = smmBuildColorHighlightExtension(this);
       if (hlExt) this.registerEditorExtension(hlExt);
+      const inlineHtmlFmtExt = smmBuildInlineHtmlFormatExtension();
+      if (inlineHtmlFmtExt) this.registerEditorExtension(inlineHtmlFmtExt);
       this.app.workspace.onLayoutReady(() => { smmDetectNativeColorHighlight(this); });
     } catch (e) { /* 무시 */ }
     // 읽기 화면(과 편집기 확장을 못 쓰는 경우의 편집 화면)은 화면 감시로 처리한다.
@@ -13882,8 +14163,9 @@ class SermonMindmapPlugin extends Plugin {
       // font-family로는 못 찾고 local()로만 찾힌다 — 이 별칭이 없어서 ✓ 줄만 글꼴이 안 바뀌고
       // 본문 글꼴처럼 보였다(인용글 글꼴은 이미 이 방식이라 같은 이름이어도 잘 됐음).
       smmLocalFontFaceCss('rdmarkline', s.rdMarkLineFont);
+    const mmBodyFont = String(s.rdFontBody || '').trim() ? smmFontStack(s.rdFontBody, 'rdbody') : 'var(--font-text)';
     const css = faceRules + ':root {' +
-      `--smm-mm-font-body: var(--font-text);` +
+      `--smm-mm-font-body: ${mmBodyFont};` +
       `--smm-mm-size-body: ${bodySize};` +
       `--smm-mm-color-body: var(--text-normal);` +
       `--smm-mm-width-body: ${widthBody}px;` +
@@ -15779,47 +16061,151 @@ function smmToggleHighlight(editor, targetColorKey) {
   editor.setCursor({ line: cur.line, ch: cur.ch + 2 + emoji.length });
 }
 
+function smmNormalizeInlineOrder(text) {
+  let out = String(text || '');
+  const innerM = out.match(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>([\s\S]*)<\/(u|font)>$/i);
+  if (innerM && ((innerM[1].toLowerCase() === 'u' && innerM[3].toLowerCase() === 'u') || (innerM[1].toLowerCase().startsWith('font') && innerM[3].toLowerCase() === 'font'))) {
+    const normInner = smmNormalizeInlineOrder(innerM[2]);
+    if (normInner !== innerM[2]) out = `<${innerM[1]}>${normInner}</${innerM[3]}>`;
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    let next = out
+      .replace(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>\s*(==(?:\s*(?:🔴|🟠|🟡|🟢|🔵|🟣)\uFE0F?\s*)?)([\s\S]*?)==\s*<\/(u|font)>$/iu, (m, oTag, hlOpen, inner, cTag) => {
+        if ((oTag === 'u' && cTag !== 'u') || (oTag !== 'u' && cTag !== 'font')) return m;
+        return `${hlOpen}<${oTag}>${inner}</${cTag}>==`;
+      })
+      .replace(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>\s*(\*\*|~~)([\s\S]*?)\2\s*<\/(u|font)>$/i, (m, oTag, md, inner, cTag) => {
+        if ((oTag === 'u' && cTag !== 'u') || (oTag !== 'u' && cTag !== 'font')) return m;
+        return `${md}<${oTag}>${inner}</${cTag}>${md}`;
+      })
+      .replace(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>\s*\*([^*][\s\S]*?)\*\s*<\/(u|font)>$/i, (m, oTag, inner, cTag) => {
+        if ((oTag === 'u' && cTag !== 'u') || (oTag !== 'u' && cTag !== 'font')) return m;
+        if (inner.endsWith('*')) return m;
+        return `*<${oTag}>${inner}</${cTag}>*`;
+      });
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function smmExpandInlineEnvelope(lineText, fromCh, toCh) {
+  let s = fromCh;
+  let e = toCh;
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    const before = lineText.slice(0, s);
+    const after = lineText.slice(e);
+    const fontOpen = before.match(/<font\s+color=(?:"[^"]*"|'[^']*')>$/i);
+    const fontClose = after.match(/^<\/font>/i);
+    if (fontOpen && fontClose) {
+      s -= fontOpen[0].length;
+      e += fontClose[0].length;
+      changed = true;
+      continue;
+    }
+    const pairs = [['<u>', '</u>'], ['**', '**'], ['~~', '~~'], ['==', '=='], ['*', '*']];
+    for (const [op, cl] of pairs) {
+      if (before.endsWith(op) && after.startsWith(cl)) {
+        if (op === '*' && ((s >= 2 && lineText[s - 2] === '*') || (e + 1 < lineText.length && lineText[e + 1] === '*'))) continue;
+        s -= op.length;
+        e += cl.length;
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  return { fromCh: s, toCh: e };
+}
+
+function smmDetectActiveFormats(editor) {
+  const res = { bold: false, italic: false, underline: false, strike: false, color: '' };
+  if (!editor) return res;
+  try {
+    const from = editor.getCursor('from');
+    const to = editor.getCursor('to');
+    if (from.line !== to.line) return res;
+    const line = editor.getLine(from.line);
+    const env = smmExpandInlineEnvelope(line, from.ch, to.ch);
+    const token = line.slice(env.fromCh, env.toCh);
+    const check = (rx) => {
+      let m;
+      rx.lastIndex = 0;
+      while ((m = rx.exec(line)) !== null) {
+        if (from.ch >= m.index && to.ch <= m.index + m[0].length) return m;
+      }
+      return null;
+    };
+    if (/\*\*[\s\S]+?\*\*/.test(token) || check(/\*\*[^*\n]+\*\*/g)) res.bold = true;
+    if (/(^|[^*])\*[^*\n]+\*(?!\*)/.test(token) || check(/(?:^|[^*])\*[^*\n]+\*(?!\*)/g)) res.italic = true;
+    if (/<u>[\s\S]*?<\/u>/i.test(token) || check(/<u>[\s\S]*?<\/u>/gi)) res.underline = true;
+    if (/~~[^~\n]+~~/.test(token) || check(/~~[^~\n]+~~/g)) res.strike = true;
+    const fm = token.match(/<font\s+color=(?:"([^"]*)"|'([^']*)')>/i) || check(/<font\s+color=(?:"([^"]*)"|'([^']*)')>[\s\S]*?<\/font>/gi);
+    if (fm) res.color = String(fm[1] || fm[2] || '').trim().toUpperCase();
+  } catch (e) { /* 무시 */ }
+  return res;
+}
+
 function smmToggleInlineWrapper(editor, type) {
   if (!editor) return;
   const pairs = {
     bold: { open: '**', close: '**' },
+    italic: { open: '*', close: '*' },
     underline: { open: '<u>', close: '</u>' },
     strike: { open: '~~', close: '~~' },
   };
   const cfg = pairs[type];
   if (!cfg) return;
 
+  const isWrapped = (txt) => {
+    if (!txt || txt.length < cfg.open.length + cfg.close.length) return false;
+    if (!txt.startsWith(cfg.open) || !txt.endsWith(cfg.close)) return false;
+    if (type === 'italic' && (txt.startsWith('**') || txt.endsWith('**'))) return false;
+    return true;
+  };
+
   const from = editor.getCursor('from');
   const to = editor.getCursor('to');
   const sel = editor.getSelection();
 
   if (sel) {
+    if (from.line === to.line) {
+      const lineText = editor.getLine(from.line);
+      const env = smmExpandInlineEnvelope(lineText, from.ch, to.ch);
+      const fullSel = lineText.slice(env.fromCh, env.toCh);
+      const leadingWs = fullSel.match(/^[ \t\r\n]*/)[0];
+      const trailingWs = fullSel.match(/[ \t\r\n]*$/)[0];
+      const core = fullSel.slice(leadingWs.length, fullSel.length - trailingWs.length);
+      if (!core) return;
+
+      let nextCore;
+      if (isWrapped(core)) {
+        nextCore = core.slice(cfg.open.length, -cfg.close.length);
+      } else if (type === 'underline' && /<u>([\s\S]*?)<\/u>/i.test(core)) {
+        nextCore = core.replace(/<u>([\s\S]*?)<\/u>/gi, '$1');
+      } else if (type === 'bold' && /\*\*([\s\S]*?)\*\*/.test(core)) {
+        nextCore = core.replace(/\*\*([\s\S]*?)\*\*/g, '$1');
+      } else if (type === 'strike' && /~~([\s\S]*?)~~/.test(core)) {
+        nextCore = core.replace(/~~([\s\S]*?)~~/g, '$1');
+      } else {
+        nextCore = smmNormalizeInlineOrder(cfg.open + core + cfg.close);
+      }
+      const rep = leadingWs + nextCore + trailingWs;
+      editor.replaceRange(rep, { line: from.line, ch: env.fromCh }, { line: to.line, ch: env.toCh });
+      editor.setSelection(
+        { line: from.line, ch: env.fromCh + leadingWs.length },
+        { line: from.line, ch: env.fromCh + leadingWs.length + nextCore.length }
+      );
+      return;
+    }
+
     const leadingWs = sel.match(/^[ \t\r\n]*/)[0];
     const trailingWs = sel.match(/[ \t\r\n]*$/)[0];
     const core = sel.slice(leadingWs.length, sel.length - trailingWs.length);
     if (!core) return;
-
-    if (core.startsWith(cfg.open) && core.endsWith(cfg.close) && core.length >= (cfg.open.length + cfg.close.length)) {
-      const inner = core.slice(cfg.open.length, -cfg.close.length);
-      editor.replaceSelection(leadingWs + inner + trailingWs);
-      return;
-    }
-
-    if (from.line === to.line) {
-      const lineText = editor.getLine(from.line);
-      const olen = cfg.open.length;
-      const clen = cfg.close.length;
-      if (from.ch >= olen && to.ch + clen <= lineText.length) {
-        const b = lineText.slice(from.ch - olen, from.ch);
-        const a = lineText.slice(to.ch, to.ch + clen);
-        if (b === cfg.open && a === cfg.close) {
-          editor.replaceRange(core, { line: from.line, ch: from.ch - olen }, { line: to.line, ch: to.ch + clen });
-          return;
-        }
-      }
-    }
-
-    editor.replaceSelection(leadingWs + cfg.open + core + cfg.close + trailingWs);
+    const nextCore = isWrapped(core) ? core.slice(cfg.open.length, -cfg.close.length) : smmNormalizeInlineOrder(cfg.open + core + cfg.close);
+    editor.replaceSelection(leadingWs + nextCore + trailingWs);
     return;
   }
 
@@ -15828,7 +16214,7 @@ function smmToggleInlineWrapper(editor, type) {
     const w = editor.wordAt(cur);
     if (w && w.from && w.to && (w.to.ch > w.from.ch)) {
       const word = editor.getRange(w.from, w.to);
-      if (word.startsWith(cfg.open) && word.endsWith(cfg.close) && word.length >= (cfg.open.length + cfg.close.length)) {
+      if (isWrapped(word)) {
         editor.replaceRange(word.slice(cfg.open.length, -cfg.close.length), w.from, w.to);
       } else {
         editor.replaceRange(cfg.open + word + cfg.close, w.from, w.to);
@@ -15839,6 +16225,96 @@ function smmToggleInlineWrapper(editor, type) {
 
   editor.replaceRange(cfg.open + cfg.close, cur);
   editor.setCursor({ line: cur.line, ch: cur.ch + cfg.open.length });
+}
+
+function smmClearInlineFormatting(text) {
+  let out = String(text || '');
+  for (let i = 0; i < 6; i++) {
+    const next = out
+      .replace(/==(?:\s*(?:🔴|🟠|🟡|🟢|🔵|🟣)\uFE0F?\s*)?((?:(?!==)[^\n])+?)==/gu, '$1')
+      .replace(/<font\s+color=(?:"[^"]*"|'[^']*')>([\s\S]*?)<\/font>/gi, '$1')
+      .replace(/<span\s+style=(?:"[^"]*"|'[^']*')>([\s\S]*?)<\/span>/gi, '$1')
+      .replace(/<u>([\s\S]*?)<\/u>/gi, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1$2');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function smmApplyTextColorToText(text, hexOrClear) {
+  let s = String(text || '');
+  for (let i = 0; i < 4; i++) {
+    const next = s
+      .replace(/<font\s+color=(?:"[^"]*"|'[^']*')>([\s\S]*?)<\/font>/gi, '$1')
+      .replace(/<span\s+style=(?:"color:\s*[^"]*"|'color:\s*[^']*')>([\s\S]*?)<\/span>/gi, '$1');
+    if (next === s) break;
+    s = next;
+  }
+  if (!hexOrClear || hexOrClear === 'clear') return s;
+  const hex = String(hexOrClear).startsWith('#') ? String(hexOrClear).toUpperCase() : ('#' + String(hexOrClear).toUpperCase());
+  return smmNormalizeInlineOrder(`<font color="${hex}">${s}</font>`);
+}
+
+function smmApplyTextColor(editor, hexOrClear) {
+  if (!editor) return;
+  const from = editor.getCursor('from');
+  const to = editor.getCursor('to');
+  const sel = editor.getSelection();
+  const isClear = !hexOrClear || hexOrClear === 'clear';
+
+  if (sel) {
+    if (from.line === to.line) {
+      const lineText = editor.getLine(from.line);
+      const env = smmExpandInlineEnvelope(lineText, from.ch, to.ch);
+      const fullSel = lineText.slice(env.fromCh, env.toCh);
+      const leadingWs = fullSel.match(/^[ \t\r\n]*/)[0];
+      const trailingWs = fullSel.match(/[ \t\r\n]*$/)[0];
+      const core = fullSel.slice(leadingWs.length, fullSel.length - trailingWs.length);
+      if (!core) return;
+      const nextCore = smmApplyTextColorToText(core, hexOrClear);
+      editor.replaceRange(leadingWs + nextCore + trailingWs, { line: from.line, ch: env.fromCh }, { line: to.line, ch: env.toCh });
+      editor.setSelection(
+        { line: from.line, ch: env.fromCh + leadingWs.length },
+        { line: from.line, ch: env.fromCh + leadingWs.length + nextCore.length }
+      );
+      return;
+    }
+    const leadingWs = sel.match(/^[ \t\r\n]*/)[0];
+    const trailingWs = sel.match(/[ \t\r\n]*$/)[0];
+    const core = sel.slice(leadingWs.length, sel.length - trailingWs.length);
+    if (!core) return;
+    editor.replaceSelection(leadingWs + smmApplyTextColorToText(core, hexOrClear) + trailingWs);
+    return;
+  }
+
+  const cur = editor.getCursor();
+  const line = editor.getLine(cur.line);
+  const rx = /<font\s+color=(?:"[^"]*"|'[^']*')>[\s\S]*?<\/font>/gi;
+  let m;
+  while ((m = rx.exec(line)) !== null) {
+    if (cur.ch >= m.index && cur.ch <= m.index + m[0].length) {
+      const rep = smmApplyTextColorToText(m[0], hexOrClear);
+      editor.replaceRange(rep, { line: cur.line, ch: m.index }, { line: cur.line, ch: m.index + m[0].length });
+      return;
+    }
+  }
+  if (typeof editor.wordAt === 'function') {
+    const w = editor.wordAt(cur);
+    if (w && w.from && w.to && w.to.ch > w.from.ch) {
+      const word = editor.getRange(w.from, w.to);
+      editor.replaceRange(smmApplyTextColorToText(word, hexOrClear), w.from, w.to);
+      return;
+    }
+  }
+  if (isClear) return;
+  const hex = String(hexOrClear).startsWith('#') ? String(hexOrClear).toUpperCase() : ('#' + String(hexOrClear).toUpperCase());
+  const openTag = `<font color="${hex}">`;
+  editor.replaceRange(openTag + '</font>', cur);
+  editor.setCursor({ line: cur.line, ch: cur.ch + openTag.length });
 }
 
 function smmTransformSelectedLines(editor, lineTransformFn) {
