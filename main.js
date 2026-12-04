@@ -864,10 +864,35 @@ function smmBuildColorHighlightExtension(plugin) {
     } catch (e) { /* 색을 못 입혀도 편집은 계속 되어야 함 */ }
     return b.finish();
   };
+  return smmMakeComposingSafePlugin(ViewPlugin, build, { selection: true });
+}
+
+function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
+  const trackSel = !!(opts && opts.selection);
+  const trackGen = !!(opts && opts.gen);
   return ViewPlugin.fromClass(
     class {
-      constructor(view) { this.decorations = build(view); }
-      update(u) { if (u.docChanged || u.viewportChanged || u.selectionSet) this.decorations = build(u.view); }
+      constructor(view) {
+        this.pendingRebuild = false;
+        if (trackGen) this.gen = _smmEditorMarkExtGen;
+        this.decorations = build(view);
+      }
+      update(u) {
+        if (u.view.composing) {
+          if (u.docChanged) {
+            this.decorations = this.decorations.map(u.changes);
+            this.pendingRebuild = true;
+          }
+          return;
+        }
+        const genChanged = trackGen && this.gen !== _smmEditorMarkExtGen;
+        const selChanged = trackSel && u.selectionSet;
+        if (this.pendingRebuild || genChanged || u.docChanged || u.viewportChanged || selChanged) {
+          this.pendingRebuild = false;
+          if (trackGen) this.gen = _smmEditorMarkExtGen;
+          this.decorations = build(u.view);
+        }
+      }
     },
     { decorations: (v) => v.decorations }
   );
@@ -880,7 +905,7 @@ function smmBuildInlineHtmlFormatExtension() {
   const { ViewPlugin, Decoration } = cmView;
   const { RangeSetBuilder } = cmState;
   if (!ViewPlugin || !Decoration || !RangeSetBuilder) return null;
-  const RE = /(\*\*[^*\n]+?\*\*)|(~~[^~\n]+?~~)|((?:^|[^*])\*[^*\n]+?\*(?!\*))/g;
+  const RE = /(\*\*\*[^*\n]+?\*\*\*)|(\*\*[^*\n]+?\*\*)|(~~[^~\n]+?~~)|((?:^|[^*])\*[^*\n]+?\*(?!\*))/g;
   const build = (view) => {
     const b = new RangeSetBuilder();
     const marks = [];
@@ -897,9 +922,10 @@ function smmBuildInlineHtmlFormatExtension() {
               let raw = m[0];
               let offset = 0;
               let cls = '';
-              if (m[1]) { cls = 'smm-cm-bold'; }
-              else if (m[2]) { cls = 'smm-cm-strike'; }
-              else if (m[3]) {
+              if (m[1]) { cls = 'smm-cm-bold smm-cm-italic'; }
+              else if (m[2]) { cls = 'smm-cm-bold'; }
+              else if (m[3]) { cls = 'smm-cm-strike'; }
+              else if (m[4]) {
                 if (!raw.startsWith('*')) { offset = 1; raw = raw.slice(1); }
                 cls = 'smm-cm-italic';
               }
@@ -918,13 +944,7 @@ function smmBuildInlineHtmlFormatExtension() {
     } catch (e) { /* 무시 */ }
     return b.finish();
   };
-  return ViewPlugin.fromClass(
-    class {
-      constructor(view) { this.decorations = build(view); }
-      update(u) { if (u.docChanged || u.viewportChanged) this.decorations = build(u.view); }
-    },
-    { decorations: (v) => v.decorations }
-  );
+  return smmMakeComposingSafePlugin(ViewPlugin, build);
 }
 function renderInline(raw) {
   let t = raw;
@@ -1080,6 +1100,7 @@ const DEFAULT_SETTINGS = {
   docxSyncVerseColor: false,
   docxBaseSizePt: 12,
   docxOutputFolder: '', // 비어있으면 원본 설교문과 같은 폴더에 저장 (기존 동작) — 보관함(vault) 안의 폴더
+  manuscriptExportFormat: 'docx', // 'docx' | 'hwpx' | 'both'
   docxEmbedFonts: true, // 보관함 글꼴 폴더의 .ttf 글꼴을 워드 원고에 포함 (설치돼 있지 않은 컴퓨터에서도 보이게)
   docxOutputExternalFolder: '', // 채워져 있으면 보관함 밖, 이 컴퓨터의 이 경로에 직접 저장 (데스크탑 전용, 위 설정보다 우선)
   // 아래는 원고(.docx)가 아니라 화면에 보이는 "마인드맵" 자체의 글꼴/크기 — 비어있으면 기존 화면 그대로
@@ -1753,6 +1774,10 @@ function escXml(s) {
 const INLINE_RX = /(\*\*[^*]+\*\*|\*[^*\n]+\*|==[^=\n]+==|<u>[\s\S]*?<\/u>|~~[^~\n]+~~|<font\s+color="[^"]+">[\s\S]*?<\/font>|<span\s+style="color:\s*[^"]+">[\s\S]*?<\/span>|\{[가-힣a-zA-Z]+:[^}\n]+\}|\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\](?!\(|\])|<br\s*\/?>|`[^`\n]+`)/g;
 
 function parseInlineRuns(text, base) {
+  // 엇갈린 마크다운 짝(==**...==**, **==...**== 등)을 중첩 짝으로 정규화해 기호가 그대로 노출되지 않게 함
+  text = String(text || '')
+    .replace(/==\*\*([^=\n]+?)==\*\*/g, '==**$1**==')
+    .replace(/\*\*==([^*\n]+?)\*\*==/g, '**==$1==**');
   const runs = [];
   let last = 0;
   let m;
@@ -2049,7 +2074,7 @@ function smmMarkGap(markCh, cfg) {
   return '\u00a0';
 }
 
-function buildBody(root, cfg) {
+function buildBody(root, cfg, blocksOut = null) {
   const c = Object.assign({}, DEFAULT_SETTINGS, cfg);
   const blocks = [];
   let boxedFirstVerse = false;
@@ -2136,13 +2161,13 @@ function buildBody(root, cfg) {
         afterTwip = smmIsStrongMark(markCh, c) ? Math.round(smmNumOr(c.edParaGap, 0) * 15) : 0;
       }
       const shadeColor = shade ? smmGetDocxShadeColor(shade.color, shade.level) : null;
-      const xml = paraXml(runs, { indentChars: depth, hangChars, afterTwip, shadeColor }, c);
-      if (verse && !boxedFirstVerse && !sawHeading) {
-        // 첫 제목이 나오기 전의 첫 성경 구절 = 본문 말씀 박스
-        boxedFirstVerse = true;
-        blocks.push(verseBoxXml(xml));
+      const isBoxed = !!(verse && !boxedFirstVerse && !sawHeading);
+      if (isBoxed) boxedFirstVerse = true;
+      if (blocksOut) {
+        blocksOut.push({ runs, indentChars: depth, hangChars, afterTwip, shadeColor, isBoxed });
       } else {
-        blocks.push(xml);
+        const xml = paraXml(runs, { indentChars: depth, hangChars, afterTwip, shadeColor }, c);
+        blocks.push(isBoxed ? verseBoxXml(xml) : xml);
       }
     }
   };
@@ -2159,9 +2184,13 @@ function buildBody(root, cfg) {
         const runs = parseInlineRuns(t, { font: c.docxFontHead, bold: true, size, color: headColorFor(child.headingLevel) });
         const sp = smmDocxSpacing(c);
         const shadeHex = child.shade ? smmGetDocxShadeColor(child.shade.color, child.shade.level) : null;
-        const shdTag = shadeHex ? `<w:shd w:val="clear" w:color="auto" w:fill="${shadeHex}"/>` : '';
-        blocks.push(`<w:p><w:pPr><w:spacing w:before="240" w:line="${sp.lineTwip}" w:lineRule="auto" w:after="${Math.round(sp.afterTwip * 1.3)}"/>${shdTag}</w:pPr>` +
-          runs.map((r) => runXml(r, c)).join('') + '</w:p>');
+        if (blocksOut) {
+          blocksOut.push({ runs, indentChars: 0, hangChars: 0, beforeTwip: 240, afterTwip: Math.round(sp.afterTwip * 1.3), shadeColor: shadeHex, isBoxed: false });
+        } else {
+          const shdTag = shadeHex ? `<w:shd w:val="clear" w:color="auto" w:fill="${shadeHex}"/>` : '';
+          blocks.push(`<w:p><w:pPr><w:spacing w:before="240" w:line="${sp.lineTwip}" w:lineRule="auto" w:after="${Math.round(sp.afterTwip * 1.3)}"/>${shdTag}</w:pPr>` +
+            runs.map((r) => runXml(r, c)).join('') + '</w:p>');
+        }
         walk(child, 0);
       } else if (child.kind === 'body') {
         // parseDoc은 "엔터 = 새 노드"라서, 목록 기호 없이 탭만으로 단계를 표현한
@@ -2221,14 +2250,18 @@ function buildBody(root, cfg) {
           if (c && smmNumOr(c.edParaGap, 0) > 0) {
             afterTwip = smmIsStrongMark(lineMarkCh, c) ? Math.round(smmNumOr(c.edParaGap, 0) * 15) : 0;
           }
-          blocks.push(paraXml(runs, { indentChars: depth, hangChars, afterTwip, shadeColor }, c));
+          if (blocksOut) {
+            blocksOut.push({ runs, indentChars: depth, hangChars, afterTwip, shadeColor, isBoxed: false });
+          } else {
+            blocks.push(paraXml(runs, { indentChars: depth, hangChars, afterTwip, shadeColor }, c));
+          }
         });
         walk(child, depth + 1);
       }
     }
   };
   walk(root, 0);
-  return blocks.join('');
+  return blocksOut ? blocksOut : blocks.join('');
 }
 
 /* ========== docx 조립 ========== */
@@ -2506,6 +2539,313 @@ function buildManuscriptDocx(root, cfg, docTitle) {
     { name: 'word/header1.xml', data: headerXml },
     { name: 'word/footer1.xml', data: footerXml },
     ...fontParts,
+  ]);
+}
+
+/* ========== hwpx (한글 표준 OWPML) 조립 ========== */
+const SMM_HWPX_FONT_ALIAS = {
+  ridibatang: '리디바탕',
+  nanumgothic: '나눔고딕',
+  nanumgothicbold: '나눔고딕 Bold',
+  nanumgothicextrabold: '나눔고딕 ExtraBold',
+  nanummyeongjo: '나눔명조',
+  nanumbarungothic: '나눔바른고딕',
+  nanumsquareneo: '나눔스퀘어 네오',
+  nanumsquareneolight: '나눔스퀘어 네오 Light',
+  nanumsquareneoregular: '나눔스퀘어 네오 Regular',
+  nanumsquareneobold: '나눔스퀘어 네오 Bold',
+  nanumsquareneoextrabold: '나눔스퀘어 네오 ExtraBold',
+  nanumsquareneoheavy: '나눔스퀘어 네오 Heavy',
+  freesentation5medium: 'Freesentation 5 Medium',
+  freesentation7bold: 'Freesentation 7 Bold',
+  freesentation8extrabold: 'Freesentation 8 ExtraBold',
+  freesentation9black: 'Freesentation 9 Black',
+  malgungothic: '맑은 고딕',
+};
+function smmHwpxFontName(name) {
+  const base = smmWordFontName(name);
+  const key = String(base || '').replace(/[\s_-]/g, '').toLowerCase();
+  return SMM_HWPX_FONT_ALIAS[key] || base;
+}
+
+function buildManuscriptHwpx(root, cfg, docTitle) {
+  const c = Object.assign({}, DEFAULT_SETTINGS, cfg);
+  {
+    const f = smmDocxFonts(c);
+    c.docxFontBody = f.body; c.docxFontHead = f.head; c.docxFontVerse = f.verse; c.docxFontMarkLine = f.markLine;
+  }
+  const noBold = new Set(Array.isArray(c.docxHeavyFamilies) ? c.docxHeavyFamilies : []);
+  const blocks = buildBody(root, c, []);
+  const title = smmDocTitle(root, docTitle);
+  const sp = smmDocxSpacing(c);
+  const baseHalfPt = Math.round(smmNumOr(c.docxBaseSizePt, 12) * 2);
+  const linePct = Math.max(100, Math.round((sp.lineTwip / 240) * 100));
+
+  // 폰트 레지스트리
+  const fontMap = new Map();
+  const fontList = [];
+  const regFont = (name) => {
+    const fn = smmHwpxFontName(name || c.docxFontBody || M_FONT_BODY);
+    if (!fontMap.has(fn)) {
+      fontMap.set(fn, fontList.length);
+      fontList.push(fn);
+    }
+    return fontMap.get(fn);
+  };
+  regFont(c.docxFontBody);
+  regFont(c.docxFontHead);
+  regFont(c.docxFontVerse);
+  if (c.docxFontMarkLine) regFont(c.docxFontMarkLine);
+
+  // borderFill 레지스트리 (1: 기본 없음, 2: 성경구절 박스, 3: 머리말 아래선, 4: 꼬리말 위선, 5+: 음영 배경)
+  const borderFills = [
+    '<hh:borderFill id="1" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">' +
+      '<hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>' +
+      '<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/><hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hh:topBorder type="NONE" width="0.1 mm" color="#000000"/><hh:bottomBorder type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/>' +
+    '</hh:borderFill>',
+    '<hh:borderFill id="2" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">' +
+      '<hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>' +
+      '<hh:leftBorder type="SOLID" width="0.4 mm" color="#CBD5E1"/><hh:rightBorder type="SOLID" width="0.4 mm" color="#CBD5E1"/>' +
+      '<hh:topBorder type="SOLID" width="0.4 mm" color="#CBD5E1"/><hh:bottomBorder type="SOLID" width="0.4 mm" color="#CBD5E1"/>' +
+      '<hh:diagonal type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hc:fillBrush><hc:winBrush faceColor="#F5F7FA" hatchColor="#999999" alpha="0"/></hc:fillBrush>' +
+    '</hh:borderFill>',
+    '<hh:borderFill id="3" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">' +
+      '<hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>' +
+      '<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/><hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hh:topBorder type="NONE" width="0.1 mm" color="#000000"/><hh:bottomBorder type="SOLID" width="0.15 mm" color="#94A3B8"/>' +
+      '<hh:diagonal type="NONE" width="0.1 mm" color="#000000"/>' +
+    '</hh:borderFill>',
+    '<hh:borderFill id="4" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">' +
+      '<hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>' +
+      '<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/><hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hh:topBorder type="SOLID" width="0.15 mm" color="#94A3B8"/><hh:bottomBorder type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hh:diagonal type="NONE" width="0.1 mm" color="#000000"/>' +
+    '</hh:borderFill>',
+  ];
+  const shadeBfMap = new Map();
+  const regShadeBf = (hex) => {
+    const clean = String(hex || '').replace(/^#/, '').toUpperCase();
+    if (!clean) return 1;
+    if (shadeBfMap.has(clean)) return shadeBfMap.get(clean);
+    const id = borderFills.length + 1;
+    borderFills.push(
+      `<hh:borderFill id="${id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">` +
+      '<hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>' +
+      '<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/><hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hh:topBorder type="NONE" width="0.1 mm" color="#000000"/><hh:bottomBorder type="NONE" width="0.1 mm" color="#000000"/>' +
+      '<hh:diagonal type="NONE" width="0.1 mm" color="#000000"/>' +
+      `<hc:fillBrush><hc:winBrush faceColor="#${clean}" hatchColor="#999999" alpha="0"/></hc:fillBrush>` +
+      '</hh:borderFill>'
+    );
+    shadeBfMap.set(clean, id);
+    return id;
+  };
+
+  // charPr 레지스트리
+  const charPrMap = new Map();
+  const charPrList = [];
+  const regCharPr = (opts) => {
+    const fontName = smmHwpxFontName(opts.font || c.docxFontBody || M_FONT_BODY);
+    const fontId = regFont(fontName);
+    const height = Math.round((opts.size || baseHalfPt) * 50); // 1pt = 100 HWPUNIT = 2 halfPt * 50
+    const color = '#' + (String(opts.color || '000000').replace(/^#/, '').toUpperCase() || '000000');
+    const bold = (opts.bold !== false && !noBold.has(fontName)) ? 1 : 0;
+    const italic = opts.italic ? 1 : 0;
+    const underline = opts.underline ? 1 : 0;
+    const strike = opts.strike ? 1 : 0;
+    const shade = opts.shade ? ('#' + String(opts.shade).replace(/^#/, '').toUpperCase()) : (opts.highlight === 'yellow' ? '#FEF2A0' : 'none');
+    const key = `${fontId}|${height}|${color}|${bold}|${italic}|${underline}|${strike}|${shade}`;
+    if (charPrMap.has(key)) return charPrMap.get(key);
+    const id = charPrList.length;
+    charPrMap.set(key, id);
+    const uTag = underline
+      ? `<hh:underline type="BOTTOM" shape="SOLID" color="${color}"/>`
+      : '<hh:underline type="NONE" shape="SOLID" color="#000000"/>';
+    const sTag = strike
+      ? `<hh:strikeout shape="SOLID" color="${color}"/>`
+      : '<hh:strikeout shape="NONE" color="#000000"/>';
+    const boldAttr = bold ? '<hh:bold/>' : '';
+    const italicAttr = italic ? '<hh:italic/>' : '';
+    charPrList.push(
+      `<hh:charPr id="${id}" height="${height}" textColor="${color}" shadeColor="${shade}" useFontSpace="0" useKerning="0" symMark="NONE" borderFillIDRef="1">` +
+      `<hh:fontRef hangul="${fontId}" latin="${fontId}" hanja="${fontId}" japanese="${fontId}" other="${fontId}" symbol="${fontId}" user="${fontId}"/>` +
+      '<hh:ratio hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>' +
+      '<hh:spacing hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>' +
+      '<hh:relSz hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>' +
+      '<hh:offset hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>' +
+      `${boldAttr}${italicAttr}${uTag}${sTag}` +
+      '<hh:outline type="NONE"/><hh:shadow type="NONE" color="#C0C0C0" offsetX="10" offsetY="10"/>' +
+      '</hh:charPr>'
+    );
+    return id;
+  };
+
+  // paraPr 레지스트리
+  const paraPrMap = new Map();
+  const paraPrList = [];
+  const chHwp = Math.max(100, Math.round(smmNumOr(c.docxBaseSizePt, 12) * 100));
+  const regParaPr = (opts) => {
+    const o = opts || {};
+    const align = o.align || 'LEFT';
+    const hangHwp = Math.round((o.hangChars || 0) * chHwp);
+    const leftHwp = Math.round((o.indentChars || 0) * chHwp) + hangHwp;
+    const indentHwp = hangHwp ? -hangHwp : 0;
+    const prevHwp = Math.round((o.beforeTwip || 0) * 5);
+    const afterTwip = o.afterTwip != null ? o.afterTwip : sp.afterTwip;
+    const nextHwp = Math.round(afterTwip * 5);
+    const bfId = o.borderFillId ? o.borderFillId : (o.isBoxed ? 2 : (o.shadeColor ? regShadeBf(o.shadeColor) : 1));
+    const key = `${align}|${leftHwp}|${indentHwp}|${prevHwp}|${nextHwp}|${linePct}|${bfId}`;
+    if (paraPrMap.has(key)) return paraPrMap.get(key);
+    const id = paraPrList.length;
+    paraPrMap.set(key, id);
+    paraPrList.push(
+      `<hh:paraPr id="${id}" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" checked="0">` +
+      `<hh:align horizontal="${align}" vertical="BASELINE"/>` +
+      '<hh:heading type="NONE" idRef="0" level="0"/>' +
+      '<hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="KEEP_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>' +
+      '<hh:autoSpacing eAsianEng="0" eAsianNum="0"/>' +
+      `<hh:margin><hc:intent value="${indentHwp}" unit="HWPUNIT"/><hc:left value="${leftHwp}" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="${prevHwp}" unit="HWPUNIT"/><hc:next value="${nextHwp}" unit="HWPUNIT"/></hh:margin>` +
+      `<hh:lineSpacing type="PERCENT" value="${linePct}" unit="HWPUNIT"/>` +
+      `<hh:border borderFillIDRef="${bfId}" offsetLeft="${o.isBoxed ? 400 : 0}" offsetRight="${o.isBoxed ? 400 : 0}" offsetTop="${o.isBoxed ? 300 : (o.borderFillId === 4 ? 200 : 0)}" offsetBottom="${o.isBoxed ? 300 : (o.borderFillId === 3 ? 200 : 0)}" connect="0" ignoreMargin="0"/>` +
+      '</hh:paraPr>'
+    );
+    return id;
+  };
+
+  // 기본 charPr(0) / paraPr(0) 및 머리글·바닥글용 등록
+  const defCharId = regCharPr({ font: c.docxFontBody, size: baseHalfPt, color: '000000', bold: false });
+  const defParaId = regParaPr({ align: 'LEFT' });
+  const hdrCharId = regCharPr({ font: c.docxFontHead, size: 20, color: '000000', bold: true });
+  const hdrParaId = regParaPr({ align: 'LEFT', afterTwip: 0, borderFillId: 3 });
+  const ftrCharId = regCharPr({ font: c.docxFontBody, size: 18, color: '475569', bold: false });
+  const ftrParaId = regParaPr({ align: 'RIGHT', afterTwip: 0, borderFillId: 4 });
+
+  const secPrXml = '<hp:secPr id="" textDirection="HORIZONTAL" spaceColumns="1134" tabStop="8000" outlineShapeIDRef="1" memoShapeIDRef="0" textVerticalWidthHead="0" masterPageCnt="0">' +
+    '<hp:grid lineGrid="0" charGrid="0" wonggojiFormat="0"/>' +
+    '<hp:startNum pageStartsOn="BOTH" page="0" pic="0" tbl="0" equation="0"/>' +
+    '<hp:visibility hideFirstHeader="0" hideFirstFooter="0" hideFirstMasterPage="0" border="SHOW_ALL" fill="SHOW_ALL" hideFirstPageNum="0" hideFirstEmptyLine="0" showLineNumber="0"/>' +
+    '<hp:lineNumberShape restartType="0" countBy="0" distance="0" startNumber="0"/>' +
+    '<hp:pagePr landscape="WIDELY" width="59528" height="84186" gutterType="LEFT_ONLY">' +
+    '<hp:margin header="2834" footer="2834" gutter="0" left="5669" right="5669" top="5668" bottom="5668"/>' +
+    '</hp:pagePr>' +
+    '<hp:footNotePr><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar=")" supscript="0"/><hp:noteLine length="-1" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="283" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="EACH_COLUMN" beneathText="0"/></hp:footNotePr>' +
+    '<hp:endNotePr><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar=")" supscript="0"/><hp:noteLine length="14692344" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="0" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="END_OF_DOCUMENT" beneathText="0"/></hp:endNotePr>' +
+    '<hp:pageBorderFill type="BOTH" borderFillIDRef="1" textBorder="PAPER" headerInside="0" footerInside="0" fillArea="PAPER"><hp:offset left="1417" right="1417" top="1417" bottom="1417"/></hp:pageBorderFill>' +
+    '<hp:pageBorderFill type="EVEN" borderFillIDRef="1" textBorder="PAPER" headerInside="0" footerInside="0" fillArea="PAPER"><hp:offset left="1417" right="1417" top="1417" bottom="1417"/></hp:pageBorderFill>' +
+    '<hp:pageBorderFill type="ODD" borderFillIDRef="1" textBorder="PAPER" headerInside="0" footerInside="0" fillArea="PAPER"><hp:offset left="1417" right="1417" top="1417" bottom="1417"/></hp:pageBorderFill>' +
+    '</hp:secPr>';
+
+  const colCtrlXml = '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>';
+  const hdrCtrlXml = '<hp:ctrl><hp:header id="1" applyPageType="BOTH"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="48190" textHeight="2834" hasTextRef="0" hasNumRef="0">' +
+    `<hp:p id="1" paraPrIDRef="${hdrParaId}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${hdrCharId}"><hp:t>${escXml(title)}</hp:t></hp:run></hp:p>` +
+    '</hp:subList></hp:header></hp:ctrl>';
+  const ftrCtrlXml = '<hp:ctrl><hp:footer id="2" applyPageType="BOTH"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="48190" textHeight="2834" hasTextRef="0" hasNumRef="0">' +
+    `<hp:p id="1" paraPrIDRef="${ftrParaId}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${ftrCharId}"><hp:ctrl><hp:autoNum num="1" numType="PAGE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl><hp:t> / </hp:t><hp:ctrl><hp:autoNum num="1" numType="TOTAL_PAGE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl></hp:run></hp:p>` +
+    '</hp:subList></hp:footer></hp:ctrl>';
+
+  // 본문 문단 XML 생성 (첫 번째 본문 문단에 secPr + 머릿말 + 꼬릿말을 합쳐 첫 줄 빈 엔터 제거)
+  const buildRunsXml = (blk) => (blk.runs || []).map((r) => {
+    if (r.br) return `<hp:run charPrIDRef="${defCharId}"><hp:lineBreak/></hp:run>`;
+    const cid = regCharPr(r);
+    return `<hp:run charPrIDRef="${cid}"><hp:t>${escXml(r.text || '')}</hp:t></hp:run>`;
+  }).join('');
+
+  let parasXml = '';
+  if (blocks.length > 0) {
+    parasXml = blocks.map((blk, idx) => {
+      const pid = regParaPr(blk);
+      const runsXml = buildRunsXml(blk) || `<hp:run charPrIDRef="${defCharId}"><hp:t/></hp:run>`;
+      const prefixRun = idx === 0 ? `<hp:run charPrIDRef="${defCharId}">${secPrXml}${colCtrlXml}${hdrCtrlXml}${ftrCtrlXml}</hp:run>` : '';
+      return `<hp:p id="${idx}" paraPrIDRef="${pid}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">${prefixRun}${runsXml}</hp:p>`;
+    }).join('');
+  } else {
+    parasXml = `<hp:p id="0" paraPrIDRef="${defParaId}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${defCharId}">${secPrXml}${colCtrlXml}${hdrCtrlXml}${ftrCtrlXml}</hp:run><hp:run charPrIDRef="${defCharId}"><hp:t/></hp:run></hp:p>`;
+  }
+
+  // fontfaces XML
+  const fontTags = fontList.map((fn, idx) =>
+    `<hh:font id="${idx}" face="${escXml(fn)}" type="TTF" isEmbedded="0">` +
+    '<hh:typeInfo familyType="FCAT_GOTHIC" weight="6" proportion="4" contrast="0" strokeVariation="1" armStyle="1" letterform="1" midline="1" xHeight="1"/>' +
+    '</hh:font>'
+  ).join('');
+  const langList = ['HANGUL', 'LATIN', 'HANJA', 'JAPANESE', 'OTHER', 'SYMBOL', 'USER'];
+  const fontfacesXml = `<hh:fontfaces itemCnt="${langList.length}">` +
+    langList.map((lg) => `<hh:fontface lang="${lg}" fontCnt="${fontList.length}">${fontTags}</hh:fontface>`).join('') +
+    '</hh:fontfaces>';
+
+  const OWPML_NS = 'xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" ' +
+    'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" ' +
+    'xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" ' +
+    'xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" ' +
+    'xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" ' +
+    'xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" ' +
+    'xmlns:hhs="http://www.hancom.co.kr/hwpml/2011/history" ' +
+    'xmlns:hm="http://www.hancom.co.kr/hwpml/2011/master-page" ' +
+    'xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf" ' +
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" ' +
+    'xmlns:opf="http://www.idpf.org/2007/opf/" ' +
+    'xmlns:ooxmlchart="http://www.hancom.co.kr/hwpml/2016/ooxmlchart" ' +
+    'xmlns:epub="http://www.idpf.org/2007/ops" ' +
+    'xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0"';
+
+  const headerXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' +
+    `<hh:head ${OWPML_NS} version="1.2" secCnt="1">` +
+    '<hh:beginNum page="1" footnote="1" endnote="1" pic="1" tbl="1" equation="1"/>' +
+    '<hh:refList>' +
+    fontfacesXml +
+    `<hh:borderFills itemCnt="${borderFills.length}">${borderFills.join('')}</hh:borderFills>` +
+    `<hh:charProperties itemCnt="${charPrList.length}">${charPrList.join('')}</hh:charProperties>` +
+    '<hh:tabProperties itemCnt="1"><hh:tabPr id="0" autoTabLeft="0" autoTabRight="0"/></hh:tabProperties>' +
+    '<hh:numberings itemCnt="1"><hh:numbering id="1" start="0"><hh:paraHead start="1" level="1" align="LEFT" useInstWidth="1" autoIndent="1" widthAdjust="0" textOffsetType="PERCENT" textOffset="50" numFormat="DIGIT" charPrIDRef="4294967295" checkable="0">^1.</hh:paraHead></hh:numbering></hh:numberings>' +
+    `<hh:paraProperties itemCnt="${paraPrList.length}">${paraPrList.join('')}</hh:paraProperties>` +
+    '<hh:styles itemCnt="1"><hh:style id="0" type="PARA" name="바탕글" engName="Normal" paraPrIDRef="0" charPrIDRef="0" nextStyleIDRef="0" lockForm="0"/></hh:styles>' +
+    '</hh:refList>' +
+    '<hh:compatibleDocument targetProgram="HWP201X"><hh:layoutCompatibility/></hh:compatibleDocument>' +
+    '<hh:docOption><hh:linkinfo path="" pageInherit="0" footnoteInherit="0"/></hh:docOption>' +
+    '<hh:trackchageConfig flags="56"/>' +
+    '</hh:head>';
+
+  const sectionXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' +
+    `<hs:sec ${OWPML_NS}>` +
+    parasXml +
+    '</hs:sec>';
+
+  const versionXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' +
+    '<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="0" buildNumber="1" os="1" xmlVersion="1.2" application="Hancom Office Hangul" appVersion="11, 0, 0, 2129 WIN32LEWindows_8"/>';
+  const settingsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' +
+    '<ha:HWPApplicationSetting xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0">' +
+    '<ha:CaretPosition listIDRef="0" paraIDRef="0" pos="0"/>' +
+    '</ha:HWPApplicationSetting>';
+  const containerXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' +
+    '<ocf:container xmlns:ocf="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf">' +
+    '<ocf:rootfiles><ocf:rootfile full-path="Contents/content.hpf" media-type="application/hwpml-package+xml"/><ocf:rootfile full-path="Preview/PrvText.txt" media-type="text/plain"/></ocf:rootfiles>' +
+    '</ocf:container>';
+  const manifestXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' +
+    '<odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>';
+  const contentHpf = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' +
+    `<opf:package ${OWPML_NS} version="" unique-identifier="" id="">` +
+    `<opf:metadata><opf:title>${escXml(title)}</opf:title><opf:language>ko</opf:language></opf:metadata>` +
+    '<opf:manifest>' +
+    '<opf:item id="header" href="Contents/header.xml" media-type="application/xml"/>' +
+    '<opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>' +
+    '<opf:item id="settings" href="settings.xml" media-type="application/xml"/>' +
+    '</opf:manifest>' +
+    '<opf:spine><opf:itemref idref="header"/><opf:itemref idref="section0" linear="yes"/></opf:spine>' +
+    '</opf:package>';
+
+  return zipStore([
+    { name: 'mimetype', data: 'application/hwp+zip' },
+    { name: 'version.xml', data: versionXml },
+    { name: 'settings.xml', data: settingsXml },
+    { name: 'META-INF/container.xml', data: containerXml },
+    { name: 'META-INF/manifest.xml', data: manifestXml },
+    { name: 'Contents/content.hpf', data: contentHpf },
+    { name: 'Contents/header.xml', data: headerXml },
+    { name: 'Contents/section0.xml', data: sectionXml },
+    { name: 'Preview/PrvText.txt', data: title || '원고' },
   ]);
 }
 
@@ -7337,6 +7677,19 @@ class SermonMindmapSettingTab extends PluginSettingTab {
           + (fonts.markLine ? ' / ✓ 줄: ' + fonts.markLine : '')
           + ' (보관함 글꼴 폴더의 .ttf 글꼴은 원고 파일 안에 포함되어 설치하지 않아도 워드에서 보입니다. 포함하지 못하는 글꼴은 워드가 설치된 글꼴에서 찾으므로 컴퓨터에 설치돼 있어야 합니다)');
       new Setting(secDocx)
+        .setName('원고 내보내기 파일 형식')
+        .setDesc('원고를 추출할 때 워드(.docx), 한글(.hwpx), 또는 두 가지 모두를 한 번에 생성할 수 있습니다. (PC · 모바일 모두 지원)')
+        .addDropdown((dd) => {
+          dd.addOption('docx', '워드 (.docx)');
+          dd.addOption('hwpx', '한글 (.hwpx)');
+          dd.addOption('both', '워드 + 한글 모두 (.docx + .hwpx)');
+          dd.setValue(this.plugin.settings.manuscriptExportFormat || 'docx');
+          dd.onChange(async (v) => {
+            this.plugin.settings.manuscriptExportFormat = v;
+            await this.plugin.saveSettings();
+          });
+        });
+      new Setting(secDocx)
         .setName('원고에 글꼴 포함하기')
         .setDesc('켜면 보관함 글꼴 폴더의 .ttf 글꼴을 .docx 안에 함께 넣어서, 그 글꼴이 없는 컴퓨터의 워드에서도 같은 글꼴로 보입니다(파일 크기가 글꼴 크기만큼 커집니다). .otf 글꼴과 라이선스상 포함이 금지된 글꼴은 넣지 못합니다.')
         .addToggle((tg) =>
@@ -8467,18 +8820,22 @@ function smmBuildEditorVerseExtension(plugin) {
     const builder = new RangeSetBuilder();
     try {
       const verseFontOn = !!(plugin.settings && plugin.settings.edVerseFont);
+      const doc = view.state.doc;
+      const fmEndLine = smmGetFrontmatterEndLine(doc);
       for (const { from, to } of view.visibleRanges) {
         let pos = from;
         while (pos <= to) {
-          const line = view.state.doc.lineAt(pos);
-          const isQuote = smmIsQuoteEditorLine(line.text);
-          const isVerse = verseFontOn && smmIsVerseEditorLine(line.text);
-          if (isVerse && isQuote) {
-            builder.add(line.from, line.from, verseQuoteMark);
-          } else if (isVerse) {
-            builder.add(line.from, line.from, verseMark);
-          } else if (isQuote) {
-            builder.add(line.from, line.from, quoteMark);
+          const line = doc.lineAt(pos);
+          if (!(fmEndLine && line.number <= fmEndLine)) {
+            const isQuote = smmIsQuoteEditorLine(line.text);
+            const isVerse = verseFontOn && smmIsVerseEditorLine(line.text);
+            if (isVerse && isQuote) {
+              builder.add(line.from, line.from, verseQuoteMark);
+            } else if (isVerse) {
+              builder.add(line.from, line.from, verseMark);
+            } else if (isQuote) {
+              builder.add(line.from, line.from, quoteMark);
+            }
           }
           if (line.to + 1 <= pos) break; // 안전장치 (빈 문서 등)
           pos = line.to + 1;
@@ -8488,15 +8845,7 @@ function smmBuildEditorVerseExtension(plugin) {
     return builder.finish();
   };
 
-  return ViewPlugin.fromClass(
-    class {
-      constructor(view) { this.decorations = build(view); }
-      update(u) {
-        if (u.docChanged || u.viewportChanged) this.decorations = build(u.view);
-      }
-    },
-    { decorations: (v) => v.decorations }
-  );
+  return smmMakeComposingSafePlugin(ViewPlugin, build);
 }
 
 /**
@@ -8544,15 +8893,7 @@ function smmBuildVerseRefBadgeExtension(plugin) {
     return builder.finish();
   };
 
-  return ViewPlugin.fromClass(
-    class {
-      constructor(view) { this.decorations = build(view); }
-      update(u) {
-        if (u.docChanged || u.viewportChanged) this.decorations = build(u.view);
-      }
-    },
-    { decorations: (v) => v.decorations }
-  );
+  return smmMakeComposingSafePlugin(ViewPlugin, build);
 }
 
 /**
@@ -8583,6 +8924,16 @@ function smmBuildVerseRefBadgeExtension(plugin) {
  * smmBuildEditorVMarkExtension(✓/- 위젯)과 smmBuildEditorStrongLineExtension
  * (✓ 줄 전체 강조, 아래) 둘 다 쓰는 공통 계산이라 모듈 최상위로 뺐다.
  */
+function smmGetFrontmatterEndLine(doc) {
+  if (!doc || doc.lines < 2) return 0;
+  if (doc.line(1).text.trim() !== '---') return 0;
+  for (let j = 2; j <= doc.lines; j++) {
+    const t = doc.line(j).text.trim();
+    if (t === '---' || t === '...') return j;
+  }
+  return 0;
+}
+
 function smmHasVMarkDisabledFrontmatter(text) {
   const s = String(text || '');
   const fm = s.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
@@ -8594,6 +8945,7 @@ function smmHasVMarkDisabledFrontmatter(text) {
 function smmClassifyLineMarks(doc, plugin) {
   const marks = new Map(); // 줄 번호(1-based) -> 표시 글자
   if (smmHasVMarkDisabledFrontmatter(doc.toString())) return marks;
+  const fmEndLine = smmGetFrontmatterEndLine(doc);
   // 목록(list) 줄이 "강등"되어 표시를 받을 때 쓸 구조적 깊이를 마인드맵·워드
   // 내보내기·설교문 미리보기와 똑같은 기준(smmComputeListLineInfo →
   // smmNodeDepth)으로 미리 계산해 둔다.
@@ -8603,6 +8955,7 @@ function smmClassifyLineMarks(doc, plugin) {
   let fence = null;
   let prevKind = null; // 'plain' | 'list' | 'headquote' | null(문단 경계)
   for (let i = 1; i <= doc.lines; i++) {
+    if (fmEndLine && i <= fmEndLine) { prevKind = null; continue; }
     const text = doc.line(i).text;
     const fm = text.match(/^\s*([`~]{3,})/);
     if (fm) {
@@ -8613,7 +8966,7 @@ function smmClassifyLineMarks(doc, plugin) {
     }
     if (fence) continue;
     if (text.trim() === '') { prevKind = null; continue; }
-    const isHeadQuoteTable = /^\s{0,3}(#{1,6}\s|>|\|)/.test(text) || /^[ \t]*>/.test(text) || (i === 1 && text.trim() === '---');
+    const isHeadQuoteTable = /^\s{0,3}(#{1,6}\s|>|\|)/.test(text) || /^[ \t]*>/.test(text);
     if (isHeadQuoteTable) { prevKind = 'headquote'; continue; }
     const listM = text.match(/^([ \t]*)([-*+]|\d+[.)])[ \t]+(.*)$/);
     if (listM) {
@@ -8772,21 +9125,7 @@ function smmBuildEditorVMarkExtension(plugin) {
     return builder.finish();
   };
 
-  return ViewPlugin.fromClass(
-    class {
-      constructor(view) {
-        this.gen = _smmEditorMarkExtGen;
-        this.decorations = build(view);
-      }
-      update(u) {
-        if (this.gen !== _smmEditorMarkExtGen || u.docChanged || u.viewportChanged) {
-          this.gen = _smmEditorMarkExtGen;
-          this.decorations = build(u.view);
-        }
-      }
-    },
-    { decorations: (v) => v.decorations }
-  );
+  return smmMakeComposingSafePlugin(ViewPlugin, build, { gen: true });
 }
 
 /**
@@ -8842,21 +9181,7 @@ function smmBuildEditorStrongLineExtension(plugin) {
     return builder.finish();
   };
 
-  return ViewPlugin.fromClass(
-    class {
-      constructor(view) {
-        this.gen = _smmEditorMarkExtGen;
-        this.decorations = build(view);
-      }
-      update(u) {
-        if (this.gen !== _smmEditorMarkExtGen || u.docChanged || u.viewportChanged) {
-          this.gen = _smmEditorMarkExtGen;
-          this.decorations = build(u.view);
-        }
-      }
-    },
-    { decorations: (v) => v.decorations }
-  );
+  return smmMakeComposingSafePlugin(ViewPlugin, build, { gen: true });
 }
 
 /**
@@ -8922,17 +9247,7 @@ function smmBuildEditorShadeExtension(plugin) {
     return builder.finish();
   };
 
-  return ViewPlugin.fromClass(
-    class {
-      constructor(view) { this.decorations = build(view); }
-      update(u) {
-        if (u.docChanged || u.viewportChanged || u.selectionSet) {
-          this.decorations = build(u.view);
-        }
-      }
-    },
-    { decorations: (v) => v.decorations }
-  );
+  return smmMakeComposingSafePlugin(ViewPlugin, build, { selection: true });
 }
 
 /**
@@ -8996,15 +9311,7 @@ function smmBuildEditorListDemotedLineExtension(plugin) {
     return builder.finish();
   };
 
-  return ViewPlugin.fromClass(
-    class {
-      constructor(view) { this.decorations = build(view); }
-      update(u) {
-        if (u.docChanged || u.viewportChanged) this.decorations = build(u.view);
-      }
-    },
-    { decorations: (v) => v.decorations }
-  );
+  return smmMakeComposingSafePlugin(ViewPlugin, build);
 }
 
 /**
@@ -15066,30 +15373,44 @@ class SermonMindmapPlugin extends Plugin {
     new StrongDiagModal(this.app, lines.join('\n')).open();
   }
 
-  /** 현재 문서를 강단용 워드 원고(.docx)로 저장 */
+  /** 현재 문서를 강단용 원고(.docx / .hwpx)로 저장 */
   async exportManuscript() {
     const file = this.app.workspace.getActiveFile();
     if (!file || file.extension !== 'md') {
       new Notice('원고로 만들 마크다운 문서를 먼저 열어 주세요.');
       return;
     }
-    // 마인드맵에서 편집 중이면 최신 내용을 사용
     const mv = this.app.workspace.getActiveViewOfType(SermonMindmapView);
     const text = (mv && mv.file && mv.file.path === file.path && mv.data != null)
       ? mv.data
       : await this.app.vault.read(file);
-    let bytes;
+
+    const fmt = this.settings.manuscriptExportFormat || 'docx';
+    const wantDocx = fmt === 'docx' || fmt === 'both';
+    const wantHwpx = fmt === 'hwpx' || fmt === 'both';
+    const root = parseDoc(text).root;
+    const outputs = [];
+
     try {
-      const fontPrep = await this._smmPrepareDocxFonts(this.settings.docxEmbedFonts !== false);
-      bytes = buildManuscriptDocx(parseDoc(text).root, Object.assign({}, this.settings, { docxFontEmbeds: fontPrep.embeds, docxHeavyFamilies: fontPrep.heavy }), file.basename);
-      if (fontPrep.embeds.length) new Notice('원고에 글꼴 ' + fontPrep.embeds.length + '개를 포함했습니다: ' + [...new Set(fontPrep.embeds.map((e) => e.family))].join(', '), 6000);
-      if (fontPrep.skipped.length) new Notice('원고에 포함하지 못한 글꼴 (워드에 설치돼 있어야 보임):\n' + fontPrep.skipped.join('\n'), 9000);
+      const fontPrep = wantDocx
+        ? await this._smmPrepareDocxFonts(this.settings.docxEmbedFonts !== false)
+        : await this._smmPrepareDocxFonts(false);
+      const cfg = Object.assign({}, this.settings, { docxFontEmbeds: fontPrep.embeds, docxHeavyFamilies: fontPrep.heavy });
+      if (wantDocx) {
+        outputs.push({ ext: '.docx', bytes: buildManuscriptDocx(root, cfg, file.basename) });
+        if (fontPrep.embeds.length) new Notice('원고에 글꼴 ' + fontPrep.embeds.length + '개를 포함했습니다: ' + [...new Set(fontPrep.embeds.map((e) => e.family))].join(', '), 6000);
+        if (fontPrep.skipped.length) new Notice('원고에 포함하지 못한 글꼴 (워드에 설치돼 있어야 보임):\n' + fontPrep.skipped.join('\n'), 9000);
+      }
+      if (wantHwpx) {
+        outputs.push({ ext: '.hwpx', bytes: buildManuscriptHwpx(root, cfg, file.basename) });
+      }
     } catch (e) {
       new Notice('원고 변환 중 오류: ' + (e && e.message ? e.message : e));
       return;
     }
-    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+
     const externalDir = String(this.settings.docxOutputExternalFolder || '').trim();
+    const savedPaths = [];
 
     // 1) 보관함 밖, 이 컴퓨터의 지정 폴더로 (데스크탑 전용)
     if (externalDir) {
@@ -15100,9 +15421,13 @@ class SermonMindmapPlugin extends Plugin {
           throw new Error('이 기기(모바일 등)에서는 보관함 밖에 저장할 수 없어요. 설정에서 "이 컴퓨터의 폴더"를 비우고 보관함 폴더를 쓰거나, 데스크탑에서 시도해 주세요.');
         }
         fs.mkdirSync(externalDir, { recursive: true });
-        const outPath = path.join(externalDir, file.basename + ' 원고.docx');
-        fs.writeFileSync(outPath, Buffer.from(buf));
-        new Notice('강단용 원고 저장 완료 (이 컴퓨터):\n' + outPath);
+        for (const out of outputs) {
+          const buf = out.bytes.buffer.slice(out.bytes.byteOffset, out.bytes.byteOffset + out.bytes.byteLength);
+          const outPath = path.join(externalDir, file.basename + ' 원고' + out.ext);
+          fs.writeFileSync(outPath, Buffer.from(buf));
+          savedPaths.push(outPath);
+        }
+        new Notice('강단용 원고 저장 완료 (이 컴퓨터):\n' + savedPaths.join('\n'));
         return;
       } catch (e) {
         new Notice('이 컴퓨터 폴더에 저장하지 못했습니다: ' + (e && e.message ? e.message : e));
@@ -15125,12 +15450,16 @@ class SermonMindmapPlugin extends Plugin {
     } else {
       dir = file.parent && file.parent.path && file.parent.path !== '/' ? file.parent.path + '/' : '';
     }
-    const outPath = dir + file.basename + ' 원고.docx';
     try {
-      const existing = this.app.vault.getAbstractFileByPath(outPath);
-      if (existing) await this.app.vault.modifyBinary(existing, buf);
-      else await this.app.vault.createBinary(outPath, buf);
-      new Notice('강단용 원고 저장 완료:\n' + outPath);
+      for (const out of outputs) {
+        const buf = out.bytes.buffer.slice(out.bytes.byteOffset, out.bytes.byteOffset + out.bytes.byteLength);
+        const outPath = dir + file.basename + ' 원고' + out.ext;
+        const existing = this.app.vault.getAbstractFileByPath(outPath);
+        if (existing) await this.app.vault.modifyBinary(existing, buf);
+        else await this.app.vault.createBinary(outPath, buf);
+        savedPaths.push(outPath);
+      }
+      new Notice('강단용 원고 저장 완료:\n' + savedPaths.join('\n'));
     } catch (e) {
       new Notice('원고 저장 실패: ' + (e && e.message ? e.message : e));
     }
@@ -15964,14 +16293,14 @@ function smmTransformHighlightText(text, targetColorKey) {
   }
   if (info.isHl) {
     if (info.colorKey === targetColorKey) {
-      return info.content; // 토글 해제
+      return smmNormalizeInlineOrder(info.content); // 토글 해제
     } else {
       const prefix = SMM_CMD_HL_MAP[targetColorKey] ? SMM_CMD_HL_MAP[targetColorKey].emoji : '';
-      return `==${prefix}${info.content}==`; // 색상 교체
+      return smmNormalizeInlineOrder(`==${prefix}${info.content}==`); // 색상 교체
     }
   } else {
     const prefix = SMM_CMD_HL_MAP[targetColorKey] ? SMM_CMD_HL_MAP[targetColorKey].emoji : '';
-    return `==${prefix}${text}==`; // 새로 감싸기
+    return smmNormalizeInlineOrder(`==${prefix}${text}==`); // 새로 감싸기
   }
 }
 
@@ -15982,6 +16311,22 @@ function smmToggleHighlight(editor, targetColorKey) {
   const sel = editor.getSelection();
 
   if (sel) {
+    if (from.line === to.line) {
+      const lineText = editor.getLine(from.line);
+      const env = smmExpandInlineEnvelope(lineText, from.ch, to.ch);
+      const fullSel = lineText.slice(env.fromCh, env.toCh);
+      const leadingWs = fullSel.match(/^[ \t\r\n]*/)[0];
+      const trailingWs = fullSel.match(/[ \t\r\n]*$/)[0];
+      const core = fullSel.slice(leadingWs.length, fullSel.length - trailingWs.length);
+      if (!core) return;
+      const nextCore = smmTransformHighlightText(core, targetColorKey);
+      editor.replaceRange(leadingWs + nextCore + trailingWs, { line: from.line, ch: env.fromCh }, { line: to.line, ch: env.toCh });
+      editor.setSelection(
+        { line: from.line, ch: env.fromCh + leadingWs.length },
+        { line: from.line, ch: env.fromCh + leadingWs.length + nextCore.length }
+      );
+      return;
+    }
     // 1) 선택된 텍스트 자체가 ==...== 인 경우
     const info = smmAnalyzeHighlightText(sel);
     if (info.isHl) {
@@ -16061,38 +16406,87 @@ function smmToggleHighlight(editor, targetColorKey) {
   editor.setCursor({ line: cur.line, ch: cur.ch + 2 + emoji.length });
 }
 
-function smmNormalizeInlineOrder(text) {
-  let out = String(text || '');
-  const innerM = out.match(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>([\s\S]*)<\/(u|font)>$/i);
-  if (innerM && ((innerM[1].toLowerCase() === 'u' && innerM[3].toLowerCase() === 'u') || (innerM[1].toLowerCase().startsWith('font') && innerM[3].toLowerCase() === 'font'))) {
-    const normInner = smmNormalizeInlineOrder(innerM[2]);
-    if (normInner !== innerM[2]) out = `<${innerM[1]}>${normInner}</${innerM[3]}>`;
+function smmPeelInlineToken(text) {
+  let s = String(text || '');
+  const state = { hlPrefix: '', hasHl: false, strike: false, bold: false, italic: false, color: '', underline: false };
+  for (let pass = 0; pass < 12; pass++) {
+    let changed = false;
+    const trimmed = s.trim();
+    const hlM = trimmed.match(/^(==(?:\s*(?:🔴|🟠|🟡|🟢|🔵|🟣)\uFE0F?\s*)?)([\s\S]*?)==$/u);
+    if (hlM && !hlM[2].includes('==')) {
+      state.hasHl = true;
+      if (!state.hlPrefix) state.hlPrefix = hlM[1];
+      s = hlM[2].trim();
+      changed = true;
+      continue;
+    }
+    if (trimmed.startsWith('~~') && trimmed.endsWith('~~') && trimmed.length >= 4 && !trimmed.slice(2, -2).includes('~~')) {
+      state.strike = true;
+      s = trimmed.slice(2, -2).trim();
+      changed = true;
+      continue;
+    }
+    if (trimmed.startsWith('***') && trimmed.endsWith('***') && trimmed.length >= 6) {
+      state.bold = true;
+      state.italic = true;
+      s = trimmed.slice(3, -3).trim();
+      changed = true;
+      continue;
+    }
+    if (trimmed.startsWith('**') && trimmed.endsWith('**') && trimmed.length >= 4 && !(trimmed.startsWith('***') ^ trimmed.endsWith('***'))) {
+      state.bold = true;
+      s = trimmed.slice(2, -2).trim();
+      changed = true;
+      continue;
+    }
+    if (trimmed.startsWith('*') && trimmed.endsWith('*') && trimmed.length >= 2 && !trimmed.startsWith('**') && !trimmed.endsWith('**')) {
+      state.italic = true;
+      s = trimmed.slice(1, -1).trim();
+      changed = true;
+      continue;
+    }
+    const fontM = trimmed.match(/^<font\s+color=(?:"([^"]*)"|'([^']*)')>([\s\S]*)<\/font>$/i);
+    if (fontM && !fontM[3].includes('</font>')) {
+      if (!state.color) state.color = String(fontM[1] || fontM[2] || '').trim();
+      s = fontM[3].trim();
+      changed = true;
+      continue;
+    }
+    const uM = trimmed.match(/^<u>([\s\S]*)<\/u>$/i);
+    if (uM && !uM[1].includes('</u>')) {
+      state.underline = true;
+      s = uM[1].trim();
+      changed = true;
+      continue;
+    }
+    if (!changed) break;
   }
-  for (let pass = 0; pass < 4; pass++) {
-    let next = out
-      .replace(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>\s*(==(?:\s*(?:🔴|🟠|🟡|🟢|🔵|🟣)\uFE0F?\s*)?)([\s\S]*?)==\s*<\/(u|font)>$/iu, (m, oTag, hlOpen, inner, cTag) => {
-        if ((oTag === 'u' && cTag !== 'u') || (oTag !== 'u' && cTag !== 'font')) return m;
-        return `${hlOpen}<${oTag}>${inner}</${cTag}>==`;
-      })
-      .replace(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>\s*(\*\*|~~)([\s\S]*?)\2\s*<\/(u|font)>$/i, (m, oTag, md, inner, cTag) => {
-        if ((oTag === 'u' && cTag !== 'u') || (oTag !== 'u' && cTag !== 'font')) return m;
-        return `${md}<${oTag}>${inner}</${cTag}>${md}`;
-      })
-      .replace(/^<(u|font\s+color=(?:"[^"]*"|'[^']*'))>\s*\*([^*][\s\S]*?)\*\s*<\/(u|font)>$/i, (m, oTag, inner, cTag) => {
-        if ((oTag === 'u' && cTag !== 'u') || (oTag !== 'u' && cTag !== 'font')) return m;
-        if (inner.endsWith('*')) return m;
-        return `*<${oTag}>${inner}</${cTag}>*`;
-      });
-    if (next === out) break;
-    out = next;
+  return { state, inner: s };
+}
+
+function smmBuildInlineToken(state, inner) {
+  let out = String(inner || '');
+  if (state.underline) out = `<u>${out}</u>`;
+  if (state.color) {
+    const hex = String(state.color).startsWith('#') ? String(state.color).toUpperCase() : String(state.color);
+    out = `<font color="${hex}">${out}</font>`;
   }
+  if (state.italic) out = `*${out}*`;
+  if (state.bold) out = `**${out}**`;
+  if (state.strike) out = `~~${out}~~`;
+  if (state.hasHl) out = `${state.hlPrefix || '=='}${out}==`;
   return out;
+}
+
+function smmNormalizeInlineOrder(text) {
+  const { state, inner } = smmPeelInlineToken(text);
+  return smmBuildInlineToken(state, inner);
 }
 
 function smmExpandInlineEnvelope(lineText, fromCh, toCh) {
   let s = fromCh;
   let e = toCh;
-  for (let pass = 0; pass < 6; pass++) {
+  for (let pass = 0; pass < 10; pass++) {
     let changed = false;
     const before = lineText.slice(0, s);
     const after = lineText.slice(e);
@@ -16104,10 +16498,9 @@ function smmExpandInlineEnvelope(lineText, fromCh, toCh) {
       changed = true;
       continue;
     }
-    const pairs = [['<u>', '</u>'], ['**', '**'], ['~~', '~~'], ['==', '=='], ['*', '*']];
+    const pairs = [['<u>', '</u>'], ['***', '***'], ['**', '**'], ['~~', '~~'], ['==', '=='], ['*', '*']];
     for (const [op, cl] of pairs) {
       if (before.endsWith(op) && after.startsWith(cl)) {
-        if (op === '*' && ((s >= 2 && lineText[s - 2] === '*') || (e + 1 < lineText.length && lineText[e + 1] === '*'))) continue;
         s -= op.length;
         e += cl.length;
         changed = true;
@@ -16179,18 +16572,12 @@ function smmToggleInlineWrapper(editor, type) {
       const core = fullSel.slice(leadingWs.length, fullSel.length - trailingWs.length);
       if (!core) return;
 
-      let nextCore;
-      if (isWrapped(core)) {
-        nextCore = core.slice(cfg.open.length, -cfg.close.length);
-      } else if (type === 'underline' && /<u>([\s\S]*?)<\/u>/i.test(core)) {
-        nextCore = core.replace(/<u>([\s\S]*?)<\/u>/gi, '$1');
-      } else if (type === 'bold' && /\*\*([\s\S]*?)\*\*/.test(core)) {
-        nextCore = core.replace(/\*\*([\s\S]*?)\*\*/g, '$1');
-      } else if (type === 'strike' && /~~([\s\S]*?)~~/.test(core)) {
-        nextCore = core.replace(/~~([\s\S]*?)~~/g, '$1');
-      } else {
-        nextCore = smmNormalizeInlineOrder(cfg.open + core + cfg.close);
-      }
+      const { state, inner } = smmPeelInlineToken(core);
+      if (type === 'bold') state.bold = !state.bold;
+      else if (type === 'italic') state.italic = !state.italic;
+      else if (type === 'underline') state.underline = !state.underline;
+      else if (type === 'strike') state.strike = !state.strike;
+      const nextCore = smmBuildInlineToken(state, inner);
       const rep = leadingWs + nextCore + trailingWs;
       editor.replaceRange(rep, { line: from.line, ch: env.fromCh }, { line: to.line, ch: env.toCh });
       editor.setSelection(
@@ -16246,17 +16633,13 @@ function smmClearInlineFormatting(text) {
 }
 
 function smmApplyTextColorToText(text, hexOrClear) {
-  let s = String(text || '');
-  for (let i = 0; i < 4; i++) {
-    const next = s
-      .replace(/<font\s+color=(?:"[^"]*"|'[^']*')>([\s\S]*?)<\/font>/gi, '$1')
-      .replace(/<span\s+style=(?:"color:\s*[^"]*"|'color:\s*[^']*')>([\s\S]*?)<\/span>/gi, '$1');
-    if (next === s) break;
-    s = next;
+  const { state, inner } = smmPeelInlineToken(text);
+  if (!hexOrClear || hexOrClear === 'clear') {
+    state.color = '';
+  } else {
+    state.color = String(hexOrClear).startsWith('#') ? String(hexOrClear).toUpperCase() : ('#' + String(hexOrClear).toUpperCase());
   }
-  if (!hexOrClear || hexOrClear === 'clear') return s;
-  const hex = String(hexOrClear).startsWith('#') ? String(hexOrClear).toUpperCase() : ('#' + String(hexOrClear).toUpperCase());
-  return smmNormalizeInlineOrder(`<font color="${hex}">${s}</font>`);
+  return smmBuildInlineToken(state, inner);
 }
 
 function smmApplyTextColor(editor, hexOrClear) {
