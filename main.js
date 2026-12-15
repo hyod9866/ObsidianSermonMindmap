@@ -874,24 +874,66 @@ function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
     class {
       constructor(view) {
         this.pendingRebuild = false;
+        this.forceFlush = false;
+        this.rebuildTimer = null;
         if (trackGen) this.gen = _smmEditorMarkExtGen;
         this.decorations = build(view);
+      }
+      scheduleRebuild(view) {
+        if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
+        this.rebuildTimer = setTimeout(() => {
+          this.rebuildTimer = null;
+          if (!view || view.composing) return;
+          if (this.pendingRebuild) {
+            this.forceFlush = true;
+            try { view.dispatch({}); } catch (e) { this.forceFlush = false; }
+          }
+        }, 180);
       }
       update(u) {
         if (u.view.composing) {
           if (u.docChanged) {
             this.decorations = this.decorations.map(u.changes);
             this.pendingRebuild = true;
+            if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
           }
           return;
         }
         const genChanged = trackGen && this.gen !== _smmEditorMarkExtGen;
+        let isInlineTyping = false;
+        if (u.docChanged && !u.viewportChanged && !genChanged) {
+          const isTypingEvent = u.transactions.some((tr) =>
+            tr.isUserEvent('input.type') || tr.isUserEvent('delete.backward')
+          );
+          if (isTypingEvent) {
+            let hasNewline = false;
+            u.changes.iterChanges((_fA, _tA, _fB, _tB, inserted) => {
+              if (inserted.lines > 1) hasNewline = true;
+            });
+            if (!hasNewline) isInlineTyping = true;
+          }
+        }
+        if (isInlineTyping || (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && u.docChanged)) {
+          this.decorations = this.decorations.map(u.changes);
+          this.pendingRebuild = true;
+          this.scheduleRebuild(u.view);
+          return;
+        }
+        if (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && !u.docChanged) {
+          this.scheduleRebuild(u.view);
+          return;
+        }
         const selChanged = trackSel && u.selectionSet;
-        if (this.pendingRebuild || genChanged || u.docChanged || u.viewportChanged || selChanged) {
+        if (this.forceFlush || this.pendingRebuild || genChanged || u.docChanged || u.viewportChanged || selChanged) {
+          if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
+          this.forceFlush = false;
           this.pendingRebuild = false;
           if (trackGen) this.gen = _smmEditorMarkExtGen;
           this.decorations = build(u.view);
         }
+      }
+      destroy() {
+        if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
       }
     },
     { decorations: (v) => v.decorations }
@@ -3891,6 +3933,8 @@ class SermonMindmapView extends TextFileView {
   }
 
   onNodeDragStart(e, node) {
+    const doc = this.containerEl?.ownerDocument || e.target?.ownerDocument || (typeof activeDocument !== 'undefined' ? activeDocument : document);
+    const win = doc.defaultView || (typeof activeWindow !== 'undefined' ? activeWindow : window);
     const sx = e.clientX, sy = e.clientY;
     const isTouch = e.pointerType && e.pointerType !== 'mouse';
     const canDrag = node.kind !== 'root' && !this.locked;
@@ -3911,24 +3955,24 @@ class SermonMindmapView extends TextFileView {
       if (!canDrag) return;
       if (!dragging && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 6) {
         dragging = true;
-        if (lpTimer) { window.clearTimeout(lpTimer); lpTimer = null; }
-        ghost = document.createElement('div');
+        if (lpTimer) { win.clearTimeout(lpTimer); lpTimer = null; }
+        ghost = doc.createElement('div');
         ghost.className = 'smm-ghost';
-        const ghostText = document.createElement('div');
+        const ghostText = doc.createElement('div');
         ghostText.className = 'smm-ghost-text';
         ghostText.textContent = node.text.length > 30 ? node.text.slice(0, 30) + '…' : node.text;
         ghost.appendChild(ghostText);
-        ghost.hintEl = document.createElement('div');
+        ghost.hintEl = doc.createElement('div');
         ghost.hintEl.className = 'smm-ghost-hint';
         ghost.appendChild(ghost.hintEl);
-        document.body.appendChild(ghost);
+        doc.body.appendChild(ghost);
         if (node.el) node.el.addClass('smm-dragging');
       }
       if (!dragging) return;
       ghost.style.left = (ev.clientX + 12) + 'px';
       ghost.style.top = (ev.clientY + 8) + 'px';
 
-      const under = document.elementFromPoint(ev.clientX, ev.clientY);
+      const under = doc.elementFromPoint(ev.clientX, ev.clientY);
       const nEl = under && under.closest ? under.closest('.smm-node') : null;
       let cand = nEl ? (this._visible.find((v) => v.el === nEl) || null) : null;
       let mode = 'child';
@@ -4006,10 +4050,10 @@ class SermonMindmapView extends TextFileView {
       }
     };
     const mu = () => {
-      window.removeEventListener('pointermove', mm);
-      window.removeEventListener('pointerup', mu);
-      window.removeEventListener('pointercancel', mu);
-      if (lpTimer) { window.clearTimeout(lpTimer); lpTimer = null; }
+      win.removeEventListener('pointermove', mm);
+      win.removeEventListener('pointerup', mu);
+      win.removeEventListener('pointercancel', mu);
+      if (lpTimer) { win.clearTimeout(lpTimer); lpTimer = null; }
       if (ghost) ghost.remove();
       if (node.el) node.el.removeClass('smm-dragging');
       clearMark();
@@ -4032,7 +4076,7 @@ class SermonMindmapView extends TextFileView {
       }
     };
     if (isTouch) {
-      lpTimer = window.setTimeout(() => {
+      lpTimer = win.setTimeout(() => {
         lpTimer = null;
         if (!dragging) {
           mu();
@@ -4041,9 +4085,9 @@ class SermonMindmapView extends TextFileView {
         }
       }, 550);
     }
-    window.addEventListener('pointermove', mm);
-    window.addEventListener('pointerup', mu);
-    window.addEventListener('pointercancel', mu);
+    win.addEventListener('pointermove', mm);
+    win.addEventListener('pointerup', mu);
+    win.addEventListener('pointercancel', mu);
   }
 
   performSwap(a, b) {
@@ -6430,14 +6474,15 @@ class SmmPagesInspector {
     if (editor) this.lastEditor = editor;
     else this.getTargetEditor();
 
-    this.colorMode = (typeof document !== 'undefined' && document.body && document.body.classList.contains('theme-dark')) ? 'dark' : 'light';
+    const doc = this.lastEditor?.cm?.dom?.ownerDocument || this.app?.workspace?.activeLeaf?.view?.containerEl?.ownerDocument || (typeof activeDocument !== 'undefined' ? activeDocument : document);
+    const win = doc.defaultView || (typeof activeWindow !== 'undefined' ? activeWindow : window);
+    if (this.el) this.close();
+    this._doc = doc;
+    this._win = win;
 
-    if (this.el) {
-      this.el.remove();
-      this.el = null;
-    }
+    this.colorMode = (doc && doc.body && doc.body.classList.contains('theme-dark')) ? 'dark' : 'light';
 
-    const el = document.createElement('div');
+    const el = doc.createElement('div');
     el.className = 'smm-pages-inspector';
     el.addEventListener('mousedown', (e) => {
       const t = e.target;
@@ -6445,8 +6490,8 @@ class SmmPagesInspector {
       e.preventDefault();
     });
     if (this.pos && typeof this.pos.left === 'number' && typeof this.pos.top === 'number') {
-      const maxLeft = Math.max(10, window.innerWidth - 330);
-      const maxTop = Math.max(10, window.innerHeight - 120);
+      const maxLeft = Math.max(10, win.innerWidth - 330);
+      const maxTop = Math.max(10, win.innerHeight - 120);
       el.style.left = Math.min(Math.max(8, this.pos.left), maxLeft) + 'px';
       el.style.top = Math.min(Math.max(8, this.pos.top), maxTop) + 'px';
       el.style.right = 'auto';
@@ -6458,7 +6503,7 @@ class SmmPagesInspector {
     this.bodyEl = el.createDiv({ cls: 'smm-pi-body' });
     this.renderBody();
 
-    document.body.appendChild(el);
+    doc.body.appendChild(el);
     if (!this._onSelectionSync) {
       this._onSelectionSync = () => {
         if (this._selRaf) cancelAnimationFrame(this._selRaf);
@@ -6468,21 +6513,23 @@ class SmmPagesInspector {
         });
       };
     }
-    window.addEventListener('keydown', this._onKeyDown, true);
-    window.addEventListener('pointerdown', this._onOutsideDown, true);
-    document.addEventListener('selectionchange', this._onSelectionSync, true);
-    window.addEventListener('keyup', this._onSelectionSync, true);
-    window.addEventListener('mouseup', this._onSelectionSync, true);
+    win.addEventListener('keydown', this._onKeyDown, true);
+    win.addEventListener('pointerdown', this._onOutsideDown, true);
+    doc.addEventListener('selectionchange', this._onSelectionSync, true);
+    win.addEventListener('keyup', this._onSelectionSync, true);
+    win.addEventListener('mouseup', this._onSelectionSync, true);
     this.updateActiveFormatState();
   }
 
   close() {
-    window.removeEventListener('keydown', this._onKeyDown, true);
-    window.removeEventListener('pointerdown', this._onOutsideDown, true);
+    const doc = this._doc || document;
+    const win = this._win || window;
+    win.removeEventListener('keydown', this._onKeyDown, true);
+    win.removeEventListener('pointerdown', this._onOutsideDown, true);
     if (this._onSelectionSync) {
-      document.removeEventListener('selectionchange', this._onSelectionSync, true);
-      window.removeEventListener('keyup', this._onSelectionSync, true);
-      window.removeEventListener('mouseup', this._onSelectionSync, true);
+      doc.removeEventListener('selectionchange', this._onSelectionSync, true);
+      win.removeEventListener('keyup', this._onSelectionSync, true);
+      win.removeEventListener('mouseup', this._onSelectionSync, true);
     }
     if (this._selRaf) {
       cancelAnimationFrame(this._selRaf);
@@ -6574,22 +6621,23 @@ class SmmPagesInspector {
       const origLeft = rect.left;
       const origTop = rect.top;
 
+      const dragWin = this.el?.ownerDocument?.defaultView || this._win || window;
       const onMove = (ev) => {
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
-        const nextLeft = Math.min(Math.max(6, origLeft + dx), Math.max(6, window.innerWidth - rect.width - 6));
-        const nextTop = Math.min(Math.max(6, origTop + dy), Math.max(6, window.innerHeight - 60));
+        const nextLeft = Math.min(Math.max(6, origLeft + dx), Math.max(6, dragWin.innerWidth - rect.width - 6));
+        const nextTop = Math.min(Math.max(6, origTop + dy), Math.max(6, dragWin.innerHeight - 60));
         this.el.style.left = nextLeft + 'px';
         this.el.style.top = nextTop + 'px';
         this.el.style.right = 'auto';
         this.pos = { left: nextLeft, top: nextTop };
       };
       const onUp = () => {
-        window.removeEventListener('pointermove', onMove, true);
-        window.removeEventListener('pointerup', onUp, true);
+        dragWin.removeEventListener('pointermove', onMove, true);
+        dragWin.removeEventListener('pointerup', onUp, true);
       };
-      window.addEventListener('pointermove', onMove, true);
-      window.addEventListener('pointerup', onUp, true);
+      dragWin.addEventListener('pointermove', onMove, true);
+      dragWin.addEventListener('pointerup', onUp, true);
     });
   }
 
@@ -14116,8 +14164,14 @@ class SermonMindmapPlugin extends Plugin {
 
   onunload() {
     try {
-      const previewBtns = document.querySelectorAll('.smm-sermon-preview-btn');
-      previewBtns.forEach(b => b.remove());
+      const docs = new Set([document]);
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        const d = leaf?.view?.containerEl?.ownerDocument;
+        if (d) docs.add(d);
+      });
+      for (const doc of docs) {
+        doc.querySelectorAll('.smm-sermon-preview-btn').forEach(b => b.remove());
+      }
     } catch (e) { /* 무시 */ }
     try {
       if (this.pagesInspector) {
@@ -17237,9 +17291,11 @@ class SmmHanjaPicker {
     this.loadStep();
     while (this.i < this.steps.length && !this.cands.length) { this.i++; this.loadStep(); }
     if (this.i >= this.steps.length) { this.finish(); return; }
+    this._doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    this._win = this._doc.defaultView || (typeof activeWindow !== 'undefined' ? activeWindow : window);
     this.build();
-    window.addEventListener('keydown', this._onKey, true);
-    window.addEventListener('pointerdown', this._onDown, true);
+    this._win.addEventListener('keydown', this._onKey, true);
+    this._win.addEventListener('pointerdown', this._onDown, true);
   }
 
   loadStep() {
@@ -17249,13 +17305,14 @@ class SmmHanjaPicker {
   }
 
   build() {
-    const el = document.createElement('div');
+    const doc = this._doc || document;
+    const el = doc.createElement('div');
     el.className = 'smm-hanja-pop';
     el.setAttribute('contenteditable', 'false');
     const stop = (e) => { e.preventDefault(); };
     el.addEventListener('mousedown', stop);
     this.el = el;
-    document.body.appendChild(el);
+    doc.body.appendChild(el);
     this.render();
   }
 
@@ -17343,9 +17400,10 @@ class SmmHanjaPicker {
     if (!el) return;
     let a = null;
     try { a = this.o.anchor && this.o.anchor(); } catch (e) { a = null; }
-    const vv = window.visualViewport;
-    const vw = window.innerWidth;
-    const vh = vv ? Math.min(window.innerHeight, vv.height) : window.innerHeight;
+    const win = this._win || window;
+    const vv = win.visualViewport;
+    const vw = win.innerWidth;
+    const vh = vv ? Math.min(win.innerHeight, vv.height) : win.innerHeight;
     el.style.left = '0px';
     el.style.top = '0px';
     el.style.maxHeight = Math.max(160, vh - 16) + 'px'; // 아이패드 화면 키보드로 화면이 좁아져도 잘리지 않고 스크롤되게
@@ -17438,8 +17496,9 @@ class SmmHanjaPicker {
   }
 
   detach() {
-    window.removeEventListener('keydown', this._onKey, true);
-    window.removeEventListener('pointerdown', this._onDown, true);
+    const win = this._win || window;
+    win.removeEventListener('keydown', this._onKey, true);
+    win.removeEventListener('pointerdown', this._onDown, true);
     if (this.el) { this.el.remove(); this.el = null; }
   }
 
