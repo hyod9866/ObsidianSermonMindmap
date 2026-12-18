@@ -10486,22 +10486,18 @@ function smmEditorVerseCss(s) {
   const qLight = smmHexOr(s && s.edColorQuote, '');
   const qDark = smmHexOr(s && s.edColorDarkQuote, '');
   if (qLight) {
-    css += `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.HyperMD-quote,` +
-      `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.HyperMD-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref),` +
-      `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote,` +
+    css += `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote,` +
       `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.cm-formatting-list):not(.smm-ed-vmark),` +
       `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) blockquote,` +
-      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref),` +
+      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark),` +
       `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-quote,` +
       `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark){color:#${qLight} !important;}\n`;
   }
   if (qDark) {
-    css += `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.HyperMD-quote,` +
-      `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.HyperMD-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref),` +
-      `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote,` +
+    css += `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote,` +
       `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.cm-formatting-list):not(.smm-ed-vmark),` +
       `body.theme-dark .markdown-rendered:not(.smr-flow) blockquote,` +
-      `body.theme-dark .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref),` +
+      `body.theme-dark .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark),` +
       `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-quote,` +
       `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark){color:#${qDark} !important;}\n`;
   }
