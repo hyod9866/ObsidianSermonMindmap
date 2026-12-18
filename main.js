@@ -6100,6 +6100,7 @@ class SmmPagesInspector {
     this.el = null;
     this.bodyEl = null;
     this.activeTab = 'node'; // 'node' | 'text' | 'mark'
+    this.textTarget = 'editor'; // 'editor' | 'reader'
     this.pinned = true;      // 기본 고정: 에디터 다른 줄을 클릭해도 창이 닫히지 않고 계속 편집 가능
     this.hanjaExpanded = false;
     this.pos = null;         // 드래그로 이동한 위치 { left, top }
@@ -7045,15 +7046,45 @@ class SmmPagesInspector {
   renderTextTab(container) {
     const s = this.plugin.settings;
     const isDark = this.colorMode === 'dark';
-    const defBodyPx = this.getDefaultBodySizePx();
-    const effBodyPx = this.getEffectiveBodySizePx();
+    const isReader = this.textTarget === 'reader';
+    const isReaderDark = s.rdTheme === '어둡게' || (s.rdTheme !== '밝게' && isDark);
+    const activeDark = isReader ? isReaderDark : isDark;
+
+    // 편집 화면 vs 강대상 미리보기 대상 전환 바
+    const targetBar = container.createDiv({ cls: 'smm-pi-subtabs' });
+    [
+      { id: 'editor', label: '📝 편집 화면' },
+      { id: 'reader', label: '📖 강대상 미리보기' },
+    ].forEach((tg) => {
+      const b = targetBar.createEl('button', {
+        cls: 'smm-pi-tab' + (this.textTarget === tg.id ? ' is-active' : ''),
+        text: tg.label,
+      });
+      b.onclick = () => {
+        if (this.textTarget === tg.id) return;
+        this.textTarget = tg.id;
+        this.renderBody();
+      };
+    });
+
+    const READER_HEAD_RATIOS = [1.55, 1.34, 1.18, 1.08, 1.0, 0.95];
+    const getReaderBodyPx = () => {
+      const v = smmNumOr(s.rdSizeBody, 0);
+      return v > 0 ? Math.round(v) : 26;
+    };
+    const getTargetHeadingDefPx = (lv) => isReader
+      ? Math.round(getReaderBodyPx() * (READER_HEAD_RATIOS[lv - 1] || 1))
+      : this.getDefaultHeadingSizePx(lv);
+
+    const defBodyPx = isReader ? 26 : this.getDefaultBodySizePx();
+    const effBodyPx = isReader ? getReaderBodyPx() : this.getEffectiveBodySizePx();
     const headingSteppers = [];
     let stVerseSz = null;
 
     const refreshDynamicPlaceholders = () => {
-      const nextEff = this.getEffectiveBodySizePx();
+      const nextEff = isReader ? getReaderBodyPx() : this.getEffectiveBodySizePx();
       for (const hs of headingSteppers) {
-        hs.stepper.setPlaceholder(`기본 ${this.getDefaultHeadingSizePx(hs.lv)}`);
+        hs.stepper.setPlaceholder(`기본 ${getTargetHeadingDefPx(hs.lv)}`);
       }
       if (stVerseSz) {
         stVerseSz.setPlaceholder(`기본 ${nextEff}`);
@@ -7064,7 +7095,7 @@ class SmmPagesInspector {
     const secSpace = container.createDiv({ cls: 'smm-pi-section' });
     const headSpace = secSpace.createDiv({ cls: 'smm-pi-sec-head' });
     headSpace.createSpan({ text: '본문 글꼴 · 크기 · 행간 · 여백' });
-    headSpace.createSpan({ cls: 'smm-pi-sec-sub', text: '전체 설교문' });
+    headSpace.createSpan({ cls: 'smm-pi-sec-sub', text: isReader ? '강대상 미리보기' : '편집 화면' });
 
     // 본문 전용 글꼴 (비어있으면 옵시디언 외형 기본 글꼴 그대로 유지)
     const rBFont = secSpace.createDiv({ cls: 'smm-pi-row' });
@@ -7073,31 +7104,33 @@ class SmmPagesInspector {
     this.createFontSelect(cBFont, 'rdFontBody', '옵시디언 기본 글꼴');
 
     // 본문 기본 크기
+    const bodySizeKey = isReader ? 'rdSizeBody' : 'edSizeBody';
     const rBodySz = secSpace.createDiv({ cls: 'smm-pi-row' });
     rBodySz.createSpan({ cls: 'smm-pi-label', text: '본문 기본 크기 (px)' });
     const cBodySz = rBodySz.createDiv({ cls: 'smm-pi-controls' });
     const stBodySz = this.createStepper(cBodySz, {
-      value: s.edSizeBody,
+      value: s[bodySizeKey],
       placeholder: `기본 ${defBodyPx}`,
       step: 1,
-      min: 11,
-      max: 48,
+      min: isReader ? 14 : 11,
+      max: isReader ? 64 : 48,
       onChange: async (v) => {
-        s.edSizeBody = v;
+        s[bodySizeKey] = v;
         refreshDynamicPlaceholders();
         await this.saveAndRefresh(false);
       },
     });
     const rstBodySz = cBodySz.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
-    rstBodySz.title = `옵시디언 기본 글자 크기(${defBodyPx}px)로 복원`;
+    rstBodySz.title = isReader ? '강대상 기본 본문 크기(26px)로 복원' : `옵시디언 기본 글자 크기(${defBodyPx}px)로 복원`;
     rstBodySz.onclick = async () => {
-      s.edSizeBody = '';
+      s[bodySizeKey] = '';
       stBodySz.setValue('');
       refreshDynamicPlaceholders();
       await this.saveAndRefresh(false);
     };
 
     // 전체 글자 행간
+    const lhKey = isReader ? 'rdLineHeight' : 'edLineHeight';
     const rLh = secSpace.createDiv({ cls: 'smm-pi-row' });
     rLh.createSpan({ cls: 'smm-pi-label', text: '전체 글자 행간' });
     const cLh = rLh.createDiv({ cls: 'smm-pi-controls' });
@@ -7107,78 +7140,116 @@ class SmmPagesInspector {
     lhRange.min = '1.2';
     lhRange.max = '2.5';
     lhRange.step = '0.05';
-    lhRange.value = String(smmNumOr(s.edLineHeight, 1.75));
+    lhRange.value = String(smmNumOr(s[lhKey], 1.75));
     const stLh = this.createStepper(cLh, {
-      value: s.edLineHeight,
+      value: s[lhKey],
       placeholder: '기본 1.75',
       step: 0.05,
       min: 1.0,
       max: 3.5,
       isFloat: true,
       onChange: async (v) => {
-        s.edLineHeight = v;
+        s[lhKey] = v;
         lhRange.value = String(smmNumOr(v, 1.75));
         await this.saveAndRefresh(false);
       },
     });
     lhRange.oninput = async () => {
       const v = Math.round(parseFloat(lhRange.value) * 100) / 100;
-      s.edLineHeight = v;
+      s[lhKey] = v;
       stLh.setValue(v);
       await this.saveAndRefresh(false);
     };
     const rstLh = cLh.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
     rstLh.title = '기본 행간(1.75)으로 복원';
     rstLh.onclick = async () => {
-      s.edLineHeight = '';
+      s[lhKey] = '';
       stLh.setValue('');
       lhRange.value = '1.75';
       await this.saveAndRefresh(false);
     };
 
-    // 대지(V) 항목 아래 여백
+    // 문단/대지(V) 아래 여백
     const rGap = secSpace.createDiv({ cls: 'smm-pi-row' });
-    rGap.createSpan({ cls: 'smm-pi-label', text: '대지(✓) 아래 여백' });
+    rGap.createSpan({ cls: 'smm-pi-label', text: isReader ? '문단 아래 여백 (em)' : '대지(✓) 아래 여백' });
     const cGap = rGap.createDiv({ cls: 'smm-pi-controls' });
     cGap.style.cssText = 'flex: 1 1 auto; min-width: 0; justify-content: flex-end;';
     const gapRange = cGap.createEl('input', { cls: 'smm-pi-range', type: 'range' });
     gapRange.style.cssText = 'width: 52px !important; min-width: 0 !important; max-width: 52px !important; flex: 0 1 52px !important; margin: 0 !important; padding: 0 !important;';
-    gapRange.min = '0';
-    gapRange.max = '32';
-    gapRange.step = '1';
-    gapRange.value = String(smmNumOr(s.edParaGap, 0));
-    const stGap = this.createStepper(cGap, {
-      value: s.edParaGap,
-      placeholder: '기본 0',
-      step: 2,
-      min: 0,
-      max: 80,
-      onChange: async (v) => {
-        s.edParaGap = v;
-        gapRange.value = String(smmNumOr(v, 0));
+    if (isReader) {
+      gapRange.min = '0';
+      gapRange.max = '2.5';
+      gapRange.step = '0.1';
+      gapRange.value = String(smmNumOr(s.rdParaGap, 0.7));
+      const stGap = this.createStepper(cGap, {
+        value: s.rdParaGap,
+        placeholder: '기본 0.7',
+        step: 0.1,
+        min: 0,
+        max: 3.0,
+        isFloat: true,
+        onChange: async (v) => {
+          s.rdParaGap = v;
+          gapRange.value = String(smmNumOr(v, 0.7));
+          await this.saveAndRefresh(false);
+        },
+      });
+      gapRange.oninput = async () => {
+        const v = Math.round(parseFloat(gapRange.value) * 10) / 10;
+        s.rdParaGap = v;
+        stGap.setValue(v);
         await this.saveAndRefresh(false);
-      },
-    });
-    gapRange.oninput = async () => {
-      const v = parseInt(gapRange.value, 10) || 0;
-      s.edParaGap = v > 0 ? v : '';
-      stGap.setValue(s.edParaGap);
-      await this.saveAndRefresh(false);
-    };
-    const rstGap = cGap.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
-    rstGap.title = '기본 여백(0)으로 복원';
-    rstGap.onclick = async () => {
-      s.edParaGap = '';
-      stGap.setValue('');
-      gapRange.value = '0';
-      await this.saveAndRefresh(false);
-    };
+      };
+      const rstGap = cGap.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
+      rstGap.title = '기본 문단 여백(0.7em)으로 복원';
+      rstGap.onclick = async () => {
+        s.rdParaGap = '';
+        stGap.setValue('');
+        gapRange.value = '0.7';
+        await this.saveAndRefresh(false);
+      };
+    } else {
+      gapRange.min = '0';
+      gapRange.max = '32';
+      gapRange.step = '1';
+      gapRange.value = String(smmNumOr(s.edParaGap, 0));
+      const stGap = this.createStepper(cGap, {
+        value: s.edParaGap,
+        placeholder: '기본 0',
+        step: 2,
+        min: 0,
+        max: 80,
+        onChange: async (v) => {
+          s.edParaGap = v;
+          gapRange.value = String(smmNumOr(v, 0));
+          await this.saveAndRefresh(false);
+        },
+      });
+      gapRange.oninput = async () => {
+        const v = parseInt(gapRange.value, 10) || 0;
+        s.edParaGap = v > 0 ? v : '';
+        stGap.setValue(s.edParaGap);
+        await this.saveAndRefresh(false);
+      };
+      const rstGap = cGap.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
+      rstGap.title = '기본 여백(0)으로 복원';
+      rstGap.onclick = async () => {
+        s.edParaGap = '';
+        stGap.setValue('');
+        gapRange.value = '0';
+        await this.saveAndRefresh(false);
+      };
+    }
 
     // 2. 제목 (H1 ~ H6) 글꼴 · 크기 · 색상
     const secHead = container.createDiv({ cls: 'smm-pi-section' });
     const headH = secHead.createDiv({ cls: 'smm-pi-sec-head' });
     headH.createSpan({ text: '제목 (H1 ~ H6) 크기 · 색상' });
-    headH.createSpan({ cls: 'smm-pi-sec-sub', text: isDark ? '🌙 다크 색상' : '☀️ 라이트 색상' });
+    const syncHead = isReader && !!s.rdSyncHeadColor;
+    headH.createSpan({
+      cls: 'smm-pi-sec-sub',
+      text: (activeDark ? '🌙 다크' : '☀️ 라이트') + (isReader ? (syncHead ? ' · 편집색상 연동중' : ' · 강대상') : ' 색상'),
+    });
 
     const rHFont = secHead.createDiv({ cls: 'smm-pi-row' });
     rHFont.createSpan({ cls: 'smm-pi-label', text: '제목 전용 글꼴' });
@@ -7186,10 +7257,12 @@ class SmmPagesInspector {
     this.createFontSelect(cHFont, 'rdFontHead', '본문 글꼴 그대로');
 
     for (let lv = 1; lv <= 6; lv++) {
-      const colorKey = isDark ? ('edColorDarkH' + lv) : ('edColorH' + lv);
-      const defHex = isDark ? M_COLOR_H_DARK[lv - 1] : M_COLOR_H_LIGHT[lv - 1];
-      const sizeKey = 'edSizeH' + lv;
-      const defHPx = this.getDefaultHeadingSizePx(lv);
+      const colorKey = (isReader && !syncHead)
+        ? (activeDark ? ('rdColorDarkH' + lv) : ('rdColorH' + lv))
+        : (activeDark ? ('edColorDarkH' + lv) : ('edColorH' + lv));
+      const defHex = activeDark ? M_COLOR_H_DARK[lv - 1] : M_COLOR_H_LIGHT[lv - 1];
+      const sizeKey = (isReader ? 'rdSizeH' : 'edSizeH') + lv;
+      const defHPx = getTargetHeadingDefPx(lv);
 
       const hRow = secHead.createDiv({ cls: 'smm-pi-h-row' });
       const badge = hRow.createDiv({ cls: 'smm-pi-h-badge', text: 'H' + lv });
@@ -7210,8 +7283,8 @@ class SmmPagesInspector {
         value: s[sizeKey],
         placeholder: `기본 ${defHPx}`,
         step: 1,
-        min: 12,
-        max: 64,
+        min: isReader ? 14 : 12,
+        max: isReader ? 96 : 64,
         onChange: async (v) => {
           s[sizeKey] = v;
           await this.saveAndRefresh(false);
@@ -7222,13 +7295,13 @@ class SmmPagesInspector {
       const rstBtn = ctrlWrap.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
       rstBtn.title = `H${lv} 색상(#${defHex}) · 크기(기본 ${defHPx}px) 복원`;
       rstBtn.onclick = async () => {
-        s[colorKey] = defHex;
+        s[colorKey] = (isReader && !syncHead) ? '' : defHex;
         s[sizeKey] = '';
         well.value = '#' + defHex;
         well.title = '#' + defHex;
         badge.style.color = '#' + defHex;
         stHSz.setValue('');
-        stHSz.setPlaceholder(`기본 ${this.getDefaultHeadingSizePx(lv)}`);
+        stHSz.setPlaceholder(`기본 ${getTargetHeadingDefPx(lv)}`);
         await this.saveAndRefresh(false);
       };
     }
@@ -7237,65 +7310,68 @@ class SmmPagesInspector {
     const secVerse = container.createDiv({ cls: 'smm-pi-section' });
     const headVerse = secVerse.createDiv({ cls: 'smm-pi-sec-head' });
     headVerse.createSpan({ text: '성경구절 · 인용문(>)' });
-    headVerse.createSpan({ cls: 'smm-pi-sec-sub', text: isDark ? '🌙 다크 기준' : '☀️ 라이트 기준' });
+    headVerse.createSpan({ cls: 'smm-pi-sec-sub', text: activeDark ? '🌙 다크 기준' : '☀️ 라이트 기준' });
 
     const rVfToggle = secVerse.createDiv({ cls: 'smm-pi-row' });
     rVfToggle.createSpan({ cls: 'smm-pi-label', text: '성경구절 전용 글꼴' });
     const cVfToggle = rVfToggle.createDiv({ cls: 'smm-pi-controls' });
+    const vfKey = isReader ? 'rdVerseFont' : 'edVerseFont';
     const vfChk = cVfToggle.createEl('input', { type: 'checkbox' });
-    vfChk.checked = !!s.edVerseFont;
+    vfChk.checked = isReader ? (s.rdVerseFont !== false) : !!s.edVerseFont;
     vfChk.onchange = async () => {
-      s.edVerseFont = vfChk.checked;
+      s[vfKey] = vfChk.checked;
       await this.saveAndRefresh(false);
       try { smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
     };
     this.createFontSelect(cVfToggle, 'mmFontVerse', 'Freesentation 7 (기본)');
 
-    const rVSz = secVerse.createDiv({ cls: 'smm-pi-row' });
-    rVSz.createSpan({ cls: 'smm-pi-label', text: '구절 크기 / 글자색' });
-    const cVSz = rVSz.createDiv({ cls: 'smm-pi-controls' });
-    const verseColorKey = isDark ? 'edColorDarkVerse' : 'edColorVerse';
-    const defVerseFallbackHex = this.getDefaultNormalHex();
-    const curVerseHex = smmHexOr(s[verseColorKey], defVerseFallbackHex);
+    if (!isReader) {
+      const rVSz = secVerse.createDiv({ cls: 'smm-pi-row' });
+      rVSz.createSpan({ cls: 'smm-pi-label', text: '구절 크기 / 글자색' });
+      const cVSz = rVSz.createDiv({ cls: 'smm-pi-controls' });
+      const verseColorKey = isDark ? 'edColorDarkVerse' : 'edColorVerse';
+      const defVerseFallbackHex = this.getDefaultNormalHex();
+      const curVerseHex = smmHexOr(s[verseColorKey], defVerseFallbackHex);
 
-    const verseWell = cVSz.createEl('input', { cls: 'smm-pi-color-well', type: 'color' });
-    verseWell.value = '#' + curVerseHex;
-    verseWell.title = s[verseColorKey] ? ('#' + curVerseHex) : `테마 기본색 (#${defVerseFallbackHex})`;
-    verseWell.oninput = async () => {
-      s[verseColorKey] = smmHexOr(verseWell.value, '');
-      verseWell.title = '#' + s[verseColorKey];
-      await this.saveAndRefresh(false);
-    };
-
-    stVerseSz = this.createStepper(cVSz, {
-      value: s.edVerseSize,
-      placeholder: `기본 ${effBodyPx}`,
-      step: 1,
-      min: 10,
-      max: 48,
-      onChange: async (v) => {
-        s.edVerseSize = v;
+      const verseWell = cVSz.createEl('input', { cls: 'smm-pi-color-well', type: 'color' });
+      verseWell.value = '#' + curVerseHex;
+      verseWell.title = s[verseColorKey] ? ('#' + curVerseHex) : `테마 기본색 (#${defVerseFallbackHex})`;
+      verseWell.oninput = async () => {
+        s[verseColorKey] = smmHexOr(verseWell.value, '');
+        verseWell.title = '#' + s[verseColorKey];
         await this.saveAndRefresh(false);
-      },
-    });
+      };
 
-    const rstVerse = cVSz.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
-    rstVerse.title = `성경구절 크기(기본 ${effBodyPx}px) 및 글자색 기본값 복원`;
-    rstVerse.onclick = async () => {
-      s.edVerseSize = '';
-      s[verseColorKey] = '';
-      stVerseSz.setValue('');
-      stVerseSz.setPlaceholder(`기본 ${this.getEffectiveBodySizePx()}`);
-      const fb = this.getDefaultNormalHex();
-      verseWell.value = '#' + fb;
-      verseWell.title = `테마 기본색 (#${fb})`;
-      await this.saveAndRefresh(false);
-    };
+      stVerseSz = this.createStepper(cVSz, {
+        value: s.edVerseSize,
+        placeholder: `기본 ${effBodyPx}`,
+        step: 1,
+        min: 10,
+        max: 48,
+        onChange: async (v) => {
+          s.edVerseSize = v;
+          await this.saveAndRefresh(false);
+        },
+      });
 
-    const rQCol = secVerse.createDiv({ cls: 'smm-pi-row' });
-    rQCol.createSpan({ cls: 'smm-pi-label', text: '> 인용문 글자색' });
-    const cQCol = rQCol.createDiv({ cls: 'smm-pi-controls' });
-    this.createColorControl(cQCol, isDark ? 'edColorDarkQuote' : 'edColorQuote', '', isDark ? '7FB0FF' : '00558A');
+      const rstVerse = cVSz.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
+      rstVerse.title = `성경구절 크기(기본 ${effBodyPx}px) 및 글자색 기본값 복원`;
+      rstVerse.onclick = async () => {
+        s.edVerseSize = '';
+        s[verseColorKey] = '';
+        stVerseSz.setValue('');
+        stVerseSz.setPlaceholder(`기본 ${this.getEffectiveBodySizePx()}`);
+        const fb = this.getDefaultNormalHex();
+        verseWell.value = '#' + fb;
+        verseWell.title = `테마 기본색 (#${fb})`;
+        await this.saveAndRefresh(false);
+      };
+
+      const rQCol = secVerse.createDiv({ cls: 'smm-pi-row' });
+      rQCol.createSpan({ cls: 'smm-pi-label', text: '> 인용문 글자색' });
+      const cQCol = rQCol.createDiv({ cls: 'smm-pi-controls' });
+      this.createColorControl(cQCol, isDark ? 'edColorDarkQuote' : 'edColorQuote', '', isDark ? '7FB0FF' : '00558A');
+    }
 
     // 4. 대지(✓) 줄 전체 서식 (글꼴 · 크기 · 기호색 · 문장색)
     const secStrong = container.createDiv({ cls: 'smm-pi-section' });

@@ -2382,6 +2382,16 @@ body.theme-dark .smm-pages-inspector {
   gap: 2px;
   flex-shrink: 0;
 }
+.smm-pi-subtabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  background: var(--pi-seg-bg);
+  margin: 0 0 2px;
+  padding: 2.5px;
+  border-radius: 8px;
+  gap: 2px;
+  flex-shrink: 0;
+}
 .smm-pi-tab {
   border: none;
   background: transparent;
