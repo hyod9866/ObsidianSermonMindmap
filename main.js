@@ -867,6 +867,51 @@ function smmBuildColorHighlightExtension(plugin) {
   return smmMakeComposingSafePlugin(ViewPlugin, build, { selection: true });
 }
 
+const _smmViewRebuildState = new WeakMap();
+
+function _smmGetViewState(view) {
+  let st = _smmViewRebuildState.get(view);
+  if (!st) {
+    st = { timer: null, lastInputTs: 0, domComposing: false, hooksAttached: false };
+    _smmViewRebuildState.set(view, st);
+  }
+  if (!st.hooksAttached && view && view.contentDOM && view.contentDOM.addEventListener) {
+    st.hooksAttached = true;
+    const dom = view.contentDOM;
+    dom.addEventListener('compositionstart', () => { st.domComposing = true; st.lastInputTs = Date.now(); }, true);
+    dom.addEventListener('compositionend', () => { st.domComposing = false; st.lastInputTs = Date.now(); }, true);
+    dom.addEventListener('beforeinput', () => { st.lastInputTs = Date.now(); }, true);
+    dom.addEventListener('keydown', () => { st.lastInputTs = Date.now(); }, true);
+  }
+  return st;
+}
+
+function _smmScheduleSharedRebuild(view, onFlush) {
+  if (!view) return;
+  const st = _smmGetViewState(view);
+  if (!st.callbacks) st.callbacks = new Set();
+  if (onFlush) st.callbacks.add(onFlush);
+  if (st.timer) clearTimeout(st.timer);
+  const idleMs = 900;
+  const waitMs = Math.max(150, idleMs - (Date.now() - st.lastInputTs));
+  st.timer = setTimeout(() => {
+    st.timer = null;
+    if (!view || !view.contentDOM || !view.contentDOM.isConnected) return;
+    if (st.domComposing || view.composing || (Date.now() - st.lastInputTs < idleMs - 20)) {
+      if (st.callbacks && st.callbacks.size > 0) _smmScheduleSharedRebuild(view, null);
+      return;
+    }
+    const cbs = st.callbacks ? Array.from(st.callbacks) : [];
+    if (st.callbacks) st.callbacks.clear();
+    for (const cb of cbs) {
+      try { cb(); } catch (e) { /* 무시 */ }
+    }
+    if (cbs.length > 0) {
+      try { view.dispatch({}); } catch (e) { /* 무시 */ }
+    }
+  }, waitMs);
+}
+
 function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
   const trackSel = !!(opts && opts.selection);
   const trackGen = !!(opts && opts.gen);
@@ -875,66 +920,59 @@ function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
       constructor(view) {
         this.pendingRebuild = false;
         this.forceFlush = false;
-        this.rebuildTimer = null;
+        this._view = view;
+        _smmGetViewState(view);
         if (trackGen) this.gen = _smmEditorMarkExtGen;
         this.decorations = build(view);
       }
+      isComposingNow(view) {
+        const st = _smmGetViewState(view);
+        return !!(st.domComposing || (view && view.composing));
+      }
       scheduleRebuild(view) {
-        if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
-        this.rebuildTimer = setTimeout(() => {
-          this.rebuildTimer = null;
-          if (!view || view.composing) return;
-          if (this.pendingRebuild) {
-            this.forceFlush = true;
-            try { view.dispatch({}); } catch (e) { this.forceFlush = false; }
-          }
-        }, 180);
+        _smmScheduleSharedRebuild(view, () => {
+          if (this.pendingRebuild) this.forceFlush = true;
+        });
       }
       update(u) {
-        if (u.view.composing) {
+        const st = _smmGetViewState(u.view);
+        if (this.isComposingNow(u.view)) {
+          st.lastInputTs = Date.now();
           if (u.docChanged) {
             this.decorations = this.decorations.map(u.changes);
             this.pendingRebuild = true;
-            if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
+            if (st.timer) { clearTimeout(st.timer); st.timer = null; }
           }
           return;
         }
         const genChanged = trackGen && this.gen !== _smmEditorMarkExtGen;
-        let isInlineTyping = false;
-        if (u.docChanged && !u.viewportChanged && !genChanged) {
+        const isPaste = u.docChanged && u.transactions.some((tr) => tr.isUserEvent('input.paste'));
+        if (u.docChanged && !genChanged && !isPaste) {
           const isTypingEvent = u.transactions.some((tr) =>
-            tr.isUserEvent('input.type') || tr.isUserEvent('delete.backward')
+            tr.isUserEvent('input.type') || tr.isUserEvent('delete.backward') || tr.isUserEvent('delete.forward')
           );
           if (isTypingEvent) {
-            let hasNewline = false;
-            u.changes.iterChanges((_fA, _tA, _fB, _tB, inserted) => {
-              if (inserted.lines > 1) hasNewline = true;
-            });
-            if (!hasNewline) isInlineTyping = true;
+            st.lastInputTs = Date.now();
           }
         }
-        if (isInlineTyping || (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && u.docChanged)) {
-          this.decorations = this.decorations.map(u.changes);
+        const recentlyTyped = (Date.now() - st.lastInputTs) < 900;
+        const selChanged = trackSel && u.selectionSet;
+        if (!this.forceFlush && !genChanged && !isPaste && recentlyTyped && (u.docChanged || u.viewportChanged || selChanged || this.pendingRebuild)) {
+          if (u.docChanged) {
+            this.decorations = this.decorations.map(u.changes);
+          }
           this.pendingRebuild = true;
           this.scheduleRebuild(u.view);
           return;
         }
-        if (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && !u.docChanged) {
-          this.scheduleRebuild(u.view);
-          return;
-        }
-        const selChanged = trackSel && u.selectionSet;
         if (this.forceFlush || this.pendingRebuild || genChanged || u.docChanged || u.viewportChanged || selChanged) {
-          if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
           this.forceFlush = false;
           this.pendingRebuild = false;
           if (trackGen) this.gen = _smmEditorMarkExtGen;
           this.decorations = build(u.view);
         }
       }
-      destroy() {
-        if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
-      }
+      destroy() {}
     },
     { decorations: (v) => v.decorations }
   );
@@ -13506,7 +13544,7 @@ class SermonMindmapPlugin extends Plugin {
         }
 
         // 2) 일반 Enter 줄바꿈 시 해당 줄 마지막 단어 오타 자동고침 예약
-        if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
           try {
             if (this.settings && this.settings.edAutocorrectEnabled !== false) {
               const activeView = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
@@ -13514,8 +13552,9 @@ class SermonMindmapPlugin extends Plugin {
               if (editor) {
                 const preLine = editor.getCursor().line;
                 window.setTimeout(() => {
+                  if (editor.cm && (editor.cm.composing || editor.cm.compositionStarted)) return;
                   smmTryAutocorrectLineEnd(this, editor, preLine);
-                }, 15);
+                }, 25);
               }
             }
           } catch (err) { /* 무시 */ }
@@ -13567,17 +13606,19 @@ class SermonMindmapPlugin extends Plugin {
 
           if (it === 'insertLineBreak' || it === 'insertParagraph') {
             window.setTimeout(() => {
+              if (editor.cm && (editor.cm.composing || editor.cm.compositionStarted)) return;
               const c = editor.getCursor();
               if (c && c.line > 0) smmTryAutocorrectLineEnd(this, editor, c.line - 1);
-            }, 15);
+            }, 25);
             return;
           }
 
           const data = String(e.data || '');
           if (data && SMM_AUTOCORRECT_DELIM_RE.test(data.slice(-1))) {
             window.setTimeout(() => {
+              if (editor.cm && (editor.cm.composing || editor.cm.compositionStarted)) return;
               smmTryAutocorrectEditor(this, editor);
-            }, 10);
+            }, 15);
           }
         } catch (err) { /* 무시 */ }
       },
