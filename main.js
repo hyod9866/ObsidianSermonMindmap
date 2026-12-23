@@ -1898,16 +1898,9 @@ function runXml(r, cfg) {
 /* ========== 문단/블록 ========== */
 
 function smmDocxSpacing(cfg) {
-  const lineMultiplier = smmNumOr(cfg && (cfg.edLineHeight || cfg.rdLineHeight), 1.15);
+  const lineMultiplier = smmNumOr(cfg && cfg.docxLineHeight, 1.3);
   const lineTwip = Math.round(240 * lineMultiplier);
-  let afterTwip = 120;
-  if (cfg && smmNumOr(cfg.edParaGap, 0) > 0) {
-    // V 항목 전용 여백이 설정된 경우 문서 기본 문단 여백은 0으로 두고 V 항목에서만 afterTwip을 지정
-    afterTwip = 0;
-  } else if (cfg && smmNumOr(cfg.rdParaGap, 0) > 0) {
-    const basePt = smmNumOr(cfg.docxBaseSizePt, 12);
-    afterTwip = Math.round(basePt * smmNumOr(cfg.rdParaGap, 0) * 20);
-  }
+  const afterTwip = 0;
   return { lineTwip, afterTwip };
 }
 
@@ -1916,7 +1909,9 @@ function paraXml(runs, opts, cfg) {
   const pr = [];
   const sp = smmDocxSpacing(cfg);
   const afterVal = o.afterTwip != null ? o.afterTwip : sp.afterTwip;
-  pr.push(`<w:spacing w:line="${sp.lineTwip}" w:lineRule="auto" w:after="${afterVal}"/>`);
+  const beforeVal = o.beforeTwip != null ? o.beforeTwip : 0;
+  pr.push(`<w:spacing w:before="${beforeVal}" w:after="${afterVal}" w:line="${sp.lineTwip}" w:lineRule="auto"/>`);
+  pr.push('<w:contextualSpacing/>');
   if (o.shadeColor) {
     pr.push(`<w:shd w:val="clear" w:color="auto" w:fill="${o.shadeColor}"/>`);
   }
@@ -2198,10 +2193,7 @@ function buildBody(root, cfg, blocksOut = null) {
       // 한다(smmHangCharsFor).
       const hangChars = !markCh ? 0 : smmHangCharsFor(markCh, false, c);
       // 대지(체크 등) 항목 아래에만 사용자가 지정한 여백(edParaGap)을 주고, 나머지 줄은 기본 여백(또는 0) 유지
-      let afterTwip = undefined;
-      if (c && smmNumOr(c.edParaGap, 0) > 0) {
-        afterTwip = smmIsStrongMark(markCh, c) ? Math.round(smmNumOr(c.edParaGap, 0) * 15) : 0;
-      }
+      const afterTwip = 0;
       const shadeColor = shade ? smmGetDocxShadeColor(shade.color, shade.level) : null;
       const isBoxed = !!(verse && !boxedFirstVerse && !sawHeading);
       if (isBoxed) boxedFirstVerse = true;
@@ -2233,9 +2225,9 @@ function buildBody(root, cfg, blocksOut = null) {
           blocksOut.push({ runs: empty12Runs, indentChars: 0, hangChars: 0, beforeTwip: 0, afterTwip: 0, isBoxed: false });
         } else {
           const shdTag = shadeHex ? `<w:shd w:val="clear" w:color="auto" w:fill="${shadeHex}"/>` : '';
-          const empty12p = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${sp.lineTwip}" w:lineRule="auto"/><w:rPr><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr></w:p>`;
+          const empty12p = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${sp.lineTwip}" w:lineRule="auto"/><w:contextualSpacing/><w:rPr><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr></w:p>`;
           blocks.push(empty12p);
-          blocks.push(`<w:p><w:pPr><w:spacing w:before="0" w:line="${sp.lineTwip}" w:lineRule="auto" w:after="0"/>${shdTag}</w:pPr>` +
+          blocks.push(`<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${sp.lineTwip}" w:lineRule="auto"/><w:contextualSpacing/>${shdTag}</w:pPr>` +
             runs.map((r) => runXml(r, c)).join('') + '</w:p>');
           blocks.push(empty12p);
         }
@@ -2294,10 +2286,7 @@ function buildBody(root, cfg, blocksOut = null) {
           const runs = parseInlineRuns(markedClean, base);
           // 몸말 줄(emitBodyText)과 똑같이 매달린 들여쓰기를 준다(smmHangCharsFor).
           const hangChars = !lineMarkCh ? 0 : smmHangCharsFor(lineMarkCh, isNumbered, c);
-          let afterTwip = undefined;
-          if (c && smmNumOr(c.edParaGap, 0) > 0) {
-            afterTwip = smmIsStrongMark(lineMarkCh, c) ? Math.round(smmNumOr(c.edParaGap, 0) * 15) : 0;
-          }
+          const afterTwip = 0;
           if (blocksOut) {
             blocksOut.push({ runs, indentChars: depth, hangChars, afterTwip, shadeColor, isBoxed: false });
           } else {
@@ -2522,7 +2511,7 @@ function buildManuscriptDocx(root, cfg, docTitle) {
     `<w:rFonts w:ascii="${escXml(c.docxFontBody)}" w:eastAsia="${escXml(c.docxFontBody)}" w:hAnsi="${escXml(c.docxFontBody)}"/>` +
     `<w:b/><w:sz w:val="${baseHalfPt}"/><w:szCs w:val="${baseHalfPt}"/><w:lang w:val="en-US" w:eastAsia="ko-KR"/>` +
     '</w:rPr></w:rPrDefault>' +
-    `<w:pPrDefault><w:pPr><w:spacing w:line="${docxSp.lineTwip}" w:lineRule="auto" w:after="${docxSp.afterTwip}"/></w:pPr></w:pPrDefault>` +
+    `<w:pPrDefault><w:pPr><w:spacing w:before="0" w:after="${docxSp.afterTwip}" w:line="${docxSp.lineTwip}" w:lineRule="auto"/><w:contextualSpacing/></w:pPr></w:pPrDefault>` +
     '</w:docDefaults></w:styles>';
 
   const contentTypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -6823,6 +6812,9 @@ class SmmPagesInspector {
     sel.onchange = async () => {
       s[settingKey] = sel.value;
       smmClearHeaderFontCache();
+      if (typeof this.plugin._smrLoadBundledFonts === 'function') {
+        try { await this.plugin._smrLoadBundledFonts(false); } catch (e) { /* 무시 */ }
+      }
       await this.saveAndRefresh(false);
     };
     return sel;
@@ -7731,6 +7723,18 @@ class SermonMindmapSettingTab extends PluginSettingTab {
       return det.createDiv();
     };
 
+    new Setting(containerEl)
+      .setName('🎨 포맷 · 스타일 인스펙터')
+      .setDesc('편집 화면·강대상 미리보기의 글꼴·크기·행간·여백·제목/구절/대지 색상·기호·커서·오타 자동고침은 실시간 미리보기가 가능한 인스펙터에서 바로 조절합니다.')
+      .addButton((b) =>
+        b.setButtonText('인스펙터 열기').setCta().onClick(() => {
+          if (this.plugin && this.plugin.pagesInspector) {
+            const mv = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+            this.plugin.pagesInspector.open(mv && mv.editor ? mv.editor : null);
+          }
+        })
+      );
+
     const secDocx = section('원고(.docx) 서식 · 저장 위치', false);
     subhead('서식 — "강단용 원고 만들기 (.docx)" 내보내기에 사용됩니다', secDocx);
 
@@ -7926,91 +7930,8 @@ class SermonMindmapSettingTab extends PluginSettingTab {
 
     const secEdit = section('설교문(편집) 화면', false);
     secEdit.createEl('p', {
-      text: '설교문을 쓰는 화면입니다. 여기 설정은 옵시디언 읽기 보기와 마인드맵에도 똑같이 적용됩니다. 성경구절은 "(창 1:1) …" 처럼 장절로 시작하는 줄과 \'>\' 인용 줄이 대상입니다.',
+      text: '글꼴·글자 크기·행간·여백·제목/구절/대지 색상·기호·커서·오타 자동고침 설정은 상단 "포맷 · 스타일 인스펙터"에서 실시간으로 조절합니다.',
     }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin-bottom: 8px;';
-
-    subhead('글자 크기 · 행간 및 여백', secEdit);
-    sizeRow('기본 본문 글자 크기 (px)', '편집 화면과 옵시디언 기본 읽기 보기의 본문 기본 글자 크기입니다. 비워두면 옵시디언 외형 설정의 글자 크기를 그대로 씁니다.', 'edSizeBody', '기본 크기', secEdit);
-    new Setting(secEdit)
-      .setName('전체 글자 행간')
-      .setDesc('글줄 자체의 높이 배율입니다 (예: 1.6~2.0). 비워두면 1.75입니다. 편집 화면, 읽기 모드, 강대상 모드, 워드 내보내기에 모두 적용됩니다.')
-      .addText((text) =>
-        text
-          .setPlaceholder('1.75(기본)')
-          .setValue(this.plugin.settings.edLineHeight === '' || this.plugin.settings.edLineHeight == null ? '' : String(this.plugin.settings.edLineHeight))
-          .onChange(async (value) => {
-            const v = String(value || '').trim();
-            if (!v) {
-              this.plugin.settings.edLineHeight = '';
-            } else {
-              const n = parseFloat(v);
-              this.plugin.settings.edLineHeight = Number.isFinite(n) && n > 0 ? n : '';
-            }
-            await this.plugin.saveSettings();
-            this.plugin.refreshReaders();
-            try { this.app.workspace.updateOptions(); } catch (e) { /* 무시 */ }
-          })
-      );
-
-    new Setting(secEdit)
-      .setName('V 항목 아래 여백 (px)')
-      .setDesc('V(체크) 표시가 붙는 상위 항목 아래쪽 여백(px)입니다. V 항목과 그 뒤에 이어지는 하위 항목(ㆍ) 또는 다음 단락 사이에 구분 간격이 생깁니다. 비워두면 기본 간격입니다. 편집 화면, 읽기 모드, 강대상 모드, 워드 내보내기에 모두 적용됩니다.')
-      .addText((text) =>
-        text
-          .setPlaceholder('비우면 기본')
-          .setValue(this.plugin.settings.edParaGap === '' || this.plugin.settings.edParaGap == null ? '' : String(this.plugin.settings.edParaGap))
-          .onChange(async (value) => {
-            const v = String(value || '').trim();
-            if (!v) {
-              this.plugin.settings.edParaGap = '';
-            } else {
-              const n = parseFloat(v);
-              this.plugin.settings.edParaGap = Number.isFinite(n) && n >= 0 ? n : '';
-            }
-            await this.plugin.saveSettings();
-            this.plugin.refreshReaders();
-            try { this.app.workspace.updateOptions(); } catch (e) { /* 무시 */ }
-          })
-      );
-
-    subhead('오타 자동고침 (자동 대치)', secEdit);
-    secEdit.createEl('p', {
-      text: '자주 틀리는 오타(예: 하난미 → 하나님, 예수님게서 → 예수님께서)를 미리 등록해 두면, 글을 쓰다가 스페이스바·엔터·문장부호를 누르는 순간 바른 글자로 자연스럽게 고쳐집니다. 고쳐진 직후 Ctrl+Z(맥/아이패드는 Cmd+Z)를 누르면 방금 고쳐진 글자만 원래 입력한 오타로 즉시 복원됩니다.',
-    }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin-bottom: 8px;';
-
-    new Setting(secEdit)
-      .setName('오타 자동고침 사용')
-      .setDesc('편집 화면 및 마인드맵 노드 입력 중 등록된 오타를 자동으로 고칩니다.')
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.edAutocorrectEnabled !== false).onChange(async (v) => {
-          this.plugin.settings.edAutocorrectEnabled = v;
-          await this.plugin.saveData(this.plugin.settings);
-        })
-      )
-      .addButton((b) =>
-        b
-          .setButtonText(`단어장 열기 / 등록 (${Object.keys(this.plugin.settings.edAutocorrectRules || {}).length}개)`)
-          .setCta()
-          .onClick(() => {
-            const modal = new SmmAutocorrectModal(this.app, this.plugin, '');
-            const origClose = modal.onClose.bind(modal);
-            modal.onClose = () => {
-              origClose();
-              this.display();
-            };
-            modal.open();
-          })
-      );
-
-    new Setting(secEdit)
-      .setName('조사·어미 결합 시에도 자동고침')
-      .setDesc('켜면 "하난미 → 하나님" 하나만 등록해 두어도 "하난미께서", "하난미의", "하난미은" 등을 입력할 때 앞부분을 인식해 "하나님께서", "하나님의", "하나님은"으로 함께 고쳐줍니다.')
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.edAutocorrectPrefixMatch !== false).onChange(async (v) => {
-          this.plugin.settings.edAutocorrectPrefixMatch = v;
-          await this.plugin.saveData(this.plugin.settings);
-        })
-      );
 
     subhead('한자 변환', secEdit);
     secEdit.createEl('p', {
@@ -8041,273 +7962,6 @@ class SermonMindmapSettingTab extends PluginSettingTab {
           new Notice('기억해 둔 한자 선택을 모두 지웠습니다.');
         })
       );
-
-    subhead('커서', secEdit);
-    new Setting(secEdit)
-      .setName('커서를 잘 보이게 (편집 화면)')
-      .setDesc('"(눅 9:51)" 같은 장절 배지(연두 배경)나 ==강조== 위에서 흰색 커서가 묻혀 안 보이는 문제를 막습니다. 끄면 옵시디언 기본 커서입니다.')
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.edCaretContrast !== false).onChange(async (v) => {
-          this.plugin.settings.edCaretContrast = v;
-          await this.plugin.saveSettings();
-        })
-      );
-    new Setting(secEdit)
-      .setName('커서 색')
-      .setDesc('기본은 빨강(흰 테두리)이라 어두운 배경에서도 연두·노랑 강조 위에서도 또렷합니다. "자동"은 배경과 반대되는 색(어두운 배경은 흰색, 연두·노랑 배경은 짙은 색)으로 보입니다.')
-      .addDropdown((d) =>
-        d.addOption('red', '빨강 (기본)')
-          .addOption('auto', '자동 (배경과 반대색)')
-          .addOption('magenta', '자홍')
-          .addOption('orange', '주황')
-          .addOption('blue', '파랑')
-          .addOption('black', '검정')
-          .setValue(String(this.plugin.settings.edCaretMode || 'red'))
-          .onChange(async (v) => { this.plugin.settings.edCaretMode = v; await this.plugin.saveSettings(); })
-      );
-    sizeRow('커서 굵기 (px)', '커서 막대의 굵기입니다. 1~8, 비워두면 3입니다.', 'edCaretWidth', '3(기본)', secEdit);
-
-    subhead('성경구절 표시', secEdit);
-    new Setting(secEdit)
-      .setName('성경구절 줄에 전용 글꼴 적용 (편집 화면)')
-      .setDesc('끄면 편집 화면은 옵시디언 기본 글꼴 그대로 보입니다.')
-      .addToggle((tg) =>
-        tg.setValue(!!this.plugin.settings.edVerseFont).onChange(async (v) => {
-          this.plugin.settings.edVerseFont = v;
-          await this.plugin.saveSettings();
-          // 편집기 확장이 새 설정을 반영하도록 다시 그리게 함
-          try { this.app.workspace.updateOptions(); } catch (e) { /* 무시 */ }
-          try { smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
-          this.display();
-        })
-      );
-
-    fontRow('성경구절 폰트 (편집 화면)', '성경구절 줄의 글꼴입니다(편집 화면·읽기 보기·마인드맵 공통). 비워두면 Freesentation 7(기존 기본값)을 씁니다.', 'mmFontVerse', '', '비우면 Freesentation 7', secEdit);
-    sizeRow('성경구절 크기 (px)', '비워두면 편집 화면의 기본 글자 크기를 그대로 씁니다(마인드맵도 같은 크기).', 'edVerseSize', '기본 크기', secEdit);
-
-    const edColorPicker = (label, desc, key, target, defaultHex) => {
-      const def = defaultHex != null ? String(defaultHex).replace(/^#/, '') : '';
-      new Setting(target || secEdit).setName(label).setDesc(desc)
-        .addColorPicker((picker) =>
-          picker.setValue('#' + smmHexOr(this.plugin.settings[key], def))
-            .onChange(async (value) => {
-              this.plugin.settings[key] = smmHexOr(value, def);
-              await this.plugin.saveSettings();
-              this.plugin.updateMmStyleVars();
-              try { this.plugin.refreshReaders(); } catch (e) { /* 무시 */ }
-            })
-        )
-        .addExtraButton((btn) =>
-          btn.setIcon('rotate-ccw').setTooltip(def ? `기본값(#${def})으로 초기화` : '기본값으로(테마 기본)').onClick(async () => {
-            this.plugin.settings[key] = def;
-            await this.plugin.saveSettings();
-            this.plugin.updateMmStyleVars();
-            try { this.plugin.refreshReaders(); } catch (e) { /* 무시 */ }
-            this.display();
-          })
-        );
-    };
-
-    edColorPicker('성경구절 글자색 (밝은 테마)', '성경구절 줄("(창 1:1) …" 등)의 글자 색상입니다. 비워두면 테마 기본색을 씁니다.', 'edColorVerse', secEdit, '');
-    edColorPicker('성경구절 글자색 (다크 모드)', '다크 모드에서 성경구절 줄의 글자 색상입니다. 비워두면 테마 기본색을 씁니다.', 'edColorDarkVerse', secEdit, '');
-    edColorPicker('인용문(>) 글자색 (밝은 테마)', '\'>\'로 인용한 줄의 글자 색상입니다. 비워두면 테마 기본색을 씁니다.', 'edColorQuote', secEdit, '');
-    edColorPicker('인용문(>) 글자색 (다크 모드)', '다크 모드에서 \'>\' 인용 줄의 글자 색상입니다. 비워두면 테마 기본색을 씁니다.', 'edColorDarkQuote', secEdit, '');
-
-    {
-      const hcEdit = subsection('제목 1~6단계 크기 및 글자색 (편집 화면)', secEdit);
-      hcEdit.createEl('p', {
-        text: '편집 화면·읽기 보기·마인드맵의 제목 1~6단계(# ~ ######) 글자 크기(px) 및 색상입니다. 색상의 기본값은 heading-colors 스니펫 및 마인드맵과 동일하게 세팅되어 있습니다.',
-      }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin: 0 0 6px 0;';
-
-      subhead('제목 1~6단계 글자 크기 (px)', hcEdit);
-      for (let i = 1; i <= 6; i++) {
-        sizeRow('제목 ' + i + ' 크기 (px)', '비워두면 테마의 제목 ' + i + ' 기본 크기를 그대로 씁니다.', 'edSizeH' + i, '테마 기본', hcEdit);
-      }
-
-      subhead('밝은 테마 (제목 1~6단계)', hcEdit);
-      for (let i = 1; i <= 6; i++) {
-        edColorPicker('제목 ' + i + ' 색 (밝은 테마)', '', 'edColorH' + i, hcEdit, M_COLOR_H_LIGHT[i - 1]);
-      }
-
-      subhead('다크 모드 (제목 1~6단계)', hcEdit);
-      for (let i = 1; i <= 6; i++) {
-        edColorPicker('제목 ' + i + ' 색 (다크 모드)', '', 'edColorDarkH' + i, hcEdit, M_COLOR_H_DARK[i - 1]);
-      }
-    }
-
-    subhead('깊이 표시 (✓/-)', secEdit);
-    new Setting(secEdit)
-      .setName('몸말 줄에 깊이 표시 (편집 화면)')
-      .setDesc('목록 기호 없이 들여쓰기만 있는 몸말 줄 맨 앞에 "설교문 미리보기"와 똑같이 깊이 표시를 보여줍니다 — 들여쓰기가 없으면 ✓(굵게), 탭으로 한 번이라도 들여썼으면 그 이상 전부 -. 화면에만 보이는 표시라 실제 글자로 저장되지는 않습니다.')
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.edShowVMark !== false).onChange(async (v) => {
-          this.plugin.settings.edShowVMark = v;
-          await this.plugin.saveSettings();
-          try { this.app.workspace.updateOptions(); } catch (e) { /* 무시 */ }
-        })
-      );
-
-    sizeRow('깊이 표시 글자 크기 (편집 화면, px)', '✓/- 표시 글자의 크기입니다. 비워두면 기본 크기(0.85em 상당)를 그대로 씁니다.', 'edMarkSize', '기본 크기', secEdit);
-
-    const strongPresets = [
-      { id: '✓', name: '✓ (체크표 - 기본값)' },
-      { id: '●', name: '● (채운 원)' },
-      { id: '◆', name: '◆ (채운 다이아몬드)' },
-      { id: '■', name: '■ (채운 사각형)' },
-      { id: '▶', name: '▶ (오른쪽 삼각형)' },
-      { id: '★', name: '★ (별표)' },
-      { id: '※', name: '※ (참고표/당구장표)' },
-      { id: '◎', name: '◎ (이중 원)' },
-      { id: 'custom', name: '✏️ 직접 입력' },
-    ];
-    const strongPresetIds = new Set(['✓', '●', '◆', '■', '▶', '★', '※', '◎']);
-    let strongTextComp = null;
-    let strongDropdownComp = null;
-
-    const updateStrongMark = async (val) => {
-      const v = (val || '').trim() || '✓';
-      this.plugin.settings.markStrongIcon = v;
-      await this.plugin.saveSettings();
-      this.plugin.refreshAllMarkViews();
-    };
-
-    new Setting(secEdit)
-      .setName('대지 (1단계) 기호 모양')
-      .setDesc('들여쓰기 없는 본문 대지 줄 맨 앞에 붙는 기호입니다. (목록에서 기호를 고르거나 오른쪽 칸에 직접 입력하세요)')
-      .addDropdown((drop) => {
-        strongDropdownComp = drop;
-        strongPresets.forEach((p) => drop.addOption(p.id, p.name));
-        const cur = this.plugin.settings.markStrongIcon || '✓';
-        drop.setValue(strongPresetIds.has(cur) ? cur : 'custom');
-        drop.onChange(async (val) => {
-          if (val !== 'custom') {
-            if (strongTextComp) strongTextComp.setValue(val);
-            await updateStrongMark(val);
-          }
-        });
-      })
-      .addText((text) => {
-        strongTextComp = text;
-        try { text.inputEl.style.width = '60px'; text.inputEl.style.textAlign = 'center'; } catch (e) { }
-        text
-          .setPlaceholder('✓')
-          .setValue(this.plugin.settings.markStrongIcon || '✓')
-          .onChange(async (val) => {
-            const v = val.trim() || '✓';
-            if (strongDropdownComp) {
-              strongDropdownComp.setValue(strongPresetIds.has(v) ? v : 'custom');
-            }
-            await updateStrongMark(v);
-          });
-      });
-
-    const midPresets = [
-      { id: 'ㆍ', name: 'ㆍ (가운데 점 - 기본값)' },
-      { id: '○', name: '○ (빈 원)' },
-      { id: '◇', name: '◇ (빈 다이아몬드)' },
-      { id: '□', name: '□ (빈 사각형)' },
-      { id: '-', name: '- (대시/하이픈)' },
-      { id: '▷', name: '▷ (빈 삼각형)' },
-      { id: 'custom', name: '✏️ 직접 입력' },
-    ];
-    const midPresetIds = new Set(['ㆍ', '○', '◇', '□', '-', '▷']);
-    let midTextComp = null;
-    let midDropdownComp = null;
-
-    const updateMidMark = async (val) => {
-      const v = (val || '').trim() || 'ㆍ';
-      this.plugin.settings.markMidIcon = v;
-      await this.plugin.saveSettings();
-      this.plugin.refreshAllMarkViews();
-    };
-
-    new Setting(secEdit)
-      .setName('소지 (2단계) 기호 모양')
-      .setDesc('1단계 들여쓴 소지 줄 맨 앞에 붙는 기호입니다. (기본값: ㆍ)')
-      .addDropdown((drop) => {
-        midDropdownComp = drop;
-        midPresets.forEach((p) => drop.addOption(p.id, p.name));
-        const cur = this.plugin.settings.markMidIcon || 'ㆍ';
-        drop.setValue(midPresetIds.has(cur) ? cur : 'custom');
-        drop.onChange(async (val) => {
-          if (val !== 'custom') {
-            if (midTextComp) midTextComp.setValue(val);
-            await updateMidMark(val);
-          }
-        });
-      })
-      .addText((text) => {
-        midTextComp = text;
-        try { text.inputEl.style.width = '60px'; text.inputEl.style.textAlign = 'center'; } catch (e) { }
-        text
-          .setPlaceholder('ㆍ')
-          .setValue(this.plugin.settings.markMidIcon || 'ㆍ')
-          .onChange(async (val) => {
-            const v = val.trim() || 'ㆍ';
-            if (midDropdownComp) {
-              midDropdownComp.setValue(midPresetIds.has(v) ? v : 'custom');
-            }
-            await updateMidMark(v);
-          });
-      });
-
-    const subPresets = [
-      { id: '-', name: '- (대시 - 기본값)' },
-      { id: '·', name: '· (작은 점)' },
-      { id: '▪', name: '▪ (작은 네모)' },
-      { id: 'custom', name: '✏️ 직접 입력' },
-    ];
-    const subPresetIds = new Set(['-', '·', '▪']);
-    let subTextComp = null;
-    let subDropdownComp = null;
-
-    const updateSubMark = async (val) => {
-      const v = (val || '').trim() || '-';
-      this.plugin.settings.markSubIcon = v;
-      await this.plugin.saveSettings();
-      this.plugin.refreshAllMarkViews();
-    };
-
-    new Setting(secEdit)
-      .setName('세부 (3단계) 기호 모양')
-      .setDesc('2단계 들여쓴 세부 줄 맨 앞에 붙는 기호입니다. (기본값: -)')
-      .addDropdown((drop) => {
-        subDropdownComp = drop;
-        subPresets.forEach((p) => drop.addOption(p.id, p.name));
-        const cur = this.plugin.settings.markSubIcon || '-';
-        drop.setValue(subPresetIds.has(cur) ? cur : 'custom');
-        drop.onChange(async (val) => {
-          if (val !== 'custom') {
-            if (subTextComp) subTextComp.setValue(val);
-            await updateSubMark(val);
-          }
-        });
-      })
-      .addText((text) => {
-        subTextComp = text;
-        try { text.inputEl.style.width = '60px'; text.inputEl.style.textAlign = 'center'; } catch (e) { }
-        text
-          .setPlaceholder('-')
-          .setValue(this.plugin.settings.markSubIcon || '-')
-          .onChange(async (val) => {
-            const v = val.trim() || '-';
-            if (subDropdownComp) {
-              subDropdownComp.setValue(subPresetIds.has(v) ? v : 'custom');
-            }
-            await updateSubMark(v);
-          });
-      });
-
-    secEdit.createEl('p', {
-      text: '들여쓰기 없는(0단계) 줄 — 맨 앞에 대지 기호(✓ 등)가 붙는 줄 — 의 모양입니다. 편집 화면·옵시디언 읽기 보기·마인드맵에 똑같이 적용됩니다. 강대상(설교문 읽기 모드)은 아래 "설교문 읽기 모드 (강대상)"에서 따로 맞춥니다.',
-    }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin: 6px 0 8px 0;';
-    subhead('✓ 줄 글자 (✓ 옆 문장)', secEdit);
-    fontRow('✓ 줄 글자 폰트', '✓ 옆에 오는 문장 전체의 폰트입니다. 비워두면 주변 글꼴 그대로입니다. 아이패드 등 다른 기기에서도 똑같이 보이게 하려면 그 폰트 파일(ttf/otf)을 "설교문 읽기 모드 (강대상) → 번들 글꼴" 폴더에 넣어 두세요 — 파일 이름이 "Freesentation-9Black"처럼 띄어쓰기/하이픈만 달라도 같은 폰트로 알아서 찾아 씁니다.', 'markLineFont', '', '비우면 주변 글꼴 그대로', secEdit);
-    sizeRow('✓ 줄 글자 크기 (px)', '✓ 옆에 오는 문장 전체의 글자 크기입니다. 비워두면 주변과 같은 크기 그대로입니다.', 'markLineSize', '기본 크기', secEdit);
-    edColorPicker('✓ 줄 글자색 (밝은 테마)', '밝은 테마에서 ✓ 줄 문장 전체의 색입니다. 비워두면 본문 기본색을 씁니다.', 'markStrongLightTextColor', secEdit, '');
-    colorRow('✓ 줄 글자색 (다크 모드)', '다크 모드에서 ✓ 줄 문장 전체의 색입니다. 밝은 테마에서는 적용되지 않습니다.', 'markStrongTextColor', 'E8D9A0', secEdit);
-    subhead('✓ 기호 자체', secEdit);
-    colorRow('✓ 기호 색상', '줄 맨 앞 ✓ 기호의 색입니다.', 'markStrongColor', 'BF4E14', secEdit);
 
     // 지금 실제로 어떤 글꼴이 적용되는지 바로 보여준다.
     // "켰는데 아무 변화가 없다"의 대부분은 성경구절 폰트가 본문 글꼴과 같아서 생기는 일이라,
@@ -8433,123 +8087,8 @@ class SermonMindmapSettingTab extends PluginSettingTab {
           .setValue(String(this.plugin.settings.rdTheme || '자동'))
           .onChange(async (v) => { this.plugin.settings.rdTheme = v; await rdChanged(); })
       );
-
-    subhead('본문', secRead);
-    rdFont('본문 글꼴', '읽기 모드 본문 글꼴입니다. 비우면 옵시디언 기본 본문 글꼴을 씁니다.', 'rdFontBody', '예: 나눔스퀘어 네오');
-    rdNum('본문 크기 (px)', '강대상에서는 24~30px 정도가 편합니다.', 'rdSizeBody', '26', null, { afterChange: () => headSizeTexts.forEach((t, i) => { if (t) t.setPlaceholder(headAutoPh(i)); }) });
-    rdNum('줄 간격', '글줄 사이 간격입니다. 1.6~1.9 정도를 권합니다.', 'rdLineHeight', '1.75');
-    rdNum('문단 간격 (em)', '문단과 문단 사이 여백입니다.', 'rdParaGap', '0.7');
     rdNum('목록 들여쓰기 (글자 수)', '목록이 한 단계 내려갈 때마다 들여쓰는 폭입니다. 0.5면 반 글자씩 들어갑니다. 0을 넣으면 들여쓰지 않습니다.', 'rdIndent', '0.5');
-
-    subhead('✓ 줄 (들여쓰기 없는 줄)', secRead);
-    secRead.createEl('p', {
-      text: '맨 앞에 ✓가 붙는 줄의 모양입니다. 편집 화면·마인드맵과는 독립된 값이라, 강대상에서 보이는 모습만 따로 맞출 수 있습니다.',
-    }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin: 0 0 8px 0;';
-    rdFont('✓ 줄 글자 폰트 (강대상)', '✓ 옆에 오는 문장 전체의 폰트입니다. 비워두면 본문 글꼴 그대로입니다. 아이패드 등 다른 기기에서도 똑같이 보이게 하려면 그 폰트 파일(ttf/otf)을 "설교문 읽기 모드 (강대상) → 번들 글꼴" 폴더에 넣어 두세요 — 파일 이름이 "Freesentation-9Black"처럼 띄어쓰기/하이픈만 달라도 같은 폰트로 알아서 찾아 씁니다.', 'rdMarkLineFont', '비우면 본문 글꼴');
-    rdNum('✓ 줄 글자 크기 배율 (강대상)', '본문 대비 ✓ 줄 문장의 크기 배율입니다(예: 1.1 = 10% 크게). 비워두면 1(본문과 같게).', 'rdMarkLineScale', '1(기본)');
-    // 비워 둔 상태(= 본문 색 그대로)일 때 색 견본에 예전처럼 옅은 노란색(E8D9A0)을 보여 주면,
-    // 실제 강대상 화면(밝게면 거의 검정 글씨)과 달라서 "설정이 반영 안 된다"고 보였다.
-    // 그래서 비워 둔 상태에서는 지금 강대상 테마의 본문 글자색을 그대로 보여 준다.
-    const rdLineSet = !!String(this.plugin.settings.rdMarkLineColor || '').trim();
-    const rdBodyHex = smrResolveTheme(this.plugin.settings.rdTheme) === '어둡게' ? 'E9E6E1' : '1C1B19';
-    new Setting(secRead)
-      .setName('✓ 줄 글자색 (강대상)')
-      .setDesc(rdLineSet
-        ? '✓ 줄 문장 전체의 색입니다. 되돌리기 단추를 누르면 본문 색 그대로 씁니다.'
-        : '✓ 줄 문장 전체의 색입니다. 지금은 따로 정하지 않아 본문 글자색 그대로입니다(견본 = 지금 강대상 본문 색). 색을 고르면 바로 적용됩니다.')
-      .addColorPicker((picker) =>
-        picker
-          .setValue('#' + (rdLineSet ? smmHexOr(this.plugin.settings.rdMarkLineColor, rdBodyHex) : rdBodyHex))
-          .onChange(async (value) => {
-            this.plugin.settings.rdMarkLineColor = smmHexOr(value, rdBodyHex);
-            await rdChanged();
-          })
-      )
-      .addExtraButton((b) =>
-        b.setIcon('rotate-ccw').setTooltip('본문 색으로 되돌리기').onClick(async () => {
-          this.plugin.settings.rdMarkLineColor = '';
-          await rdChanged();
-          this.display();
-        })
-      );
-    colorRow('✓ 기호 색상 (강대상)', '', 'rdMarkColor', 'BF4E14', secRead);
     sizeRow('✓ 기호 크기 배율 (강대상)', '본문 크기 대비 ✓ 기호의 배율입니다(예: 1.1 = 10% 크게). 비워두면 1.1(기존).', 'rdMarkScale', '1.1(기본)', secRead);
-
-    /* 제목 1~6 "자동" 크기 계산 — smrStyleVars()가 실제로 쓰는 비율(1.55/1.34/
-     * 1.18/1.08/1.0/0.95)과 반드시 같아야 한다. 여기서 보여주는 안내 숫자와
-     * 실제 적용되는 크기가 어긋나면 안 되기 때문. 본문 크기가 바뀔 때마다
-     * (headSizeTexts에 담아 둔 6개 입력칸의 placeholder를) 다시 계산해 보여준다. */
-    const HEAD_RATIOS = [1.55, 1.34, 1.18, 1.08, 1.0, 0.95];
-    const headAutoPh = (i) => '자동 (' + Math.round(smmNumOr(this.plugin.settings.rdSizeBody, 26) * HEAD_RATIOS[i]) + 'px)';
-    const headSizeTexts = [];
-
-    subhead('제목', secRead);
-    new Setting(secRead)
-      .setName('제목 색상을 편집 화면과 일치')
-      .setDesc('켜면 강대상 모드에서 아래 제목 색상 대신 "설교문(편집) 화면"에서 설정한 테마별(밝은/어두운) 제목 색상을 그대로 씁니다.')
-      .addToggle((tg) =>
-        tg.setValue(!!this.plugin.settings.rdSyncHeadColor).onChange(async (v) => {
-          this.plugin.settings.rdSyncHeadColor = v;
-          await rdChanged();
-        })
-      );
-    rdFont('제목 글꼴', '제목(#)에 쓸 글꼴입니다. 강대상뿐 아니라 편집 화면·일반 읽기 모드·마인드맵의 제목에도 똑같이 적용됩니다. 비우면 본문 글꼴과 같게(강대상) / 테마 기본 제목 글꼴 그대로(다른 화면들)로 씁니다. 아이패드 등 다른 기기에서도 똑같이 보이게 하려면 그 폰트 파일(ttf/otf)을 아래 "번들 글꼴" 폴더에 넣어 두세요.', 'rdFontHead', '비우면 본문 글꼴');
-    {
-      const hs = subsection('제목 1~6단계 크기·색', secRead);
-      hs.createEl('p', {
-        text: '크기를 비워 두면 본문 크기에 맞춰 자동으로 정해집니다(1번이 가장 크고 6번이 가장 작습니다). 색을 비워 두면(색상 상자 옆 되돌리기 단추) "색 모드" 설정(자동/밝게/어둡게)에 맞는 기본 색을 그대로 씁니다.',
-      }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin: 0 0 6px 0;';
-      headSizeTexts[0] = rdNum('제목 1 크기 (px)', '', 'rdSizeH1', headAutoPh(0), hs);
-      headSizeTexts[1] = rdNum('제목 2 크기 (px)', '', 'rdSizeH2', headAutoPh(1), hs);
-      headSizeTexts[2] = rdNum('제목 3 크기 (px)', '', 'rdSizeH3', headAutoPh(2), hs);
-      headSizeTexts[3] = rdNum('제목 4 크기 (px)', '', 'rdSizeH4', headAutoPh(3), hs);
-      headSizeTexts[4] = rdNum('제목 5 크기 (px)', '', 'rdSizeH5', headAutoPh(4), hs);
-      headSizeTexts[5] = rdNum('제목 6 크기 (px)', '', 'rdSizeH6', headAutoPh(5), hs);
-
-      /* 제목 1~6 색 — 밝은 테마용과 어두운 테마용을 따로 정한다.
-       * 비워 두면(되돌리기 단추) 기본 색: 밝은 테마는 설교문 미리보기의 원래 색,
-       * 어두운 테마는 어두운 배경에서 잘 보이는 같은 계열의 밝은 색. */
-      const rdColor = (label, desc, key, fallback) => {
-        new Setting(hs).setName(label).setDesc(desc)
-          .addColorPicker((picker) =>
-            picker.setValue('#' + smmHexOr(this.plugin.settings[key], fallback))
-              .onChange(async (value) => {
-                this.plugin.settings[key] = smmHexOr(value, fallback);
-                await rdChanged();
-              })
-          )
-          .addExtraButton((btn) =>
-            btn.setIcon('rotate-ccw').setTooltip('기본값으로').onClick(async () => {
-              this.plugin.settings[key] = '';
-              await rdChanged();
-              this.display();
-            })
-          );
-      };
-      for (let i = 0; i < 6; i++) rdColor('제목 ' + (i + 1) + ' 색 (밝은 테마)', '', 'rdColorH' + (i + 1), M_COLOR_H_LIGHT[i]);
-      for (let i = 0; i < 6; i++) rdColor('제목 ' + (i + 1) + ' 색 (어두운 테마)', '', 'rdColorDarkH' + (i + 1), M_COLOR_H_DARK[i]);
-    }
-
-    subhead('성경구절', secRead);
-    new Setting(secRead)
-      .setName('성경구절/인용 색상을 편집 화면과 일치')
-      .setDesc('켜면 강대상 모드의 성경구절/인용 글자 색상을 "설교문(편집) 화면"의 성경구절 색상과 동일하게 맞춥니다.')
-      .addToggle((tg) =>
-        tg.setValue(!!this.plugin.settings.rdSyncVerseColor).onChange(async (v) => {
-          this.plugin.settings.rdSyncVerseColor = v;
-          await rdChanged();
-        })
-      );
-    rdFont('인용글(성경구절) 글꼴', '`>` 인용문과 "책 장:절"로 시작하는 줄에 쓸 글꼴입니다. 비우면 아래 설정을 따릅니다.', 'rdFontVerse', '비우면 아래 설정을 따름');
-
-    new Setting(secRead)
-      .setName('성경구절에 편집 화면 성경구절 폰트 함께 쓰기')
-      .setDesc('바로 위 칸을 비워 뒀을 때만 쓰입니다. 켜면 "성경구절 폰트 (편집 화면)" 글꼴을, 끄면 본문 글꼴을 그대로 씁니다.')
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.rdVerseFont !== false).onChange(async (v) => {
-          this.plugin.settings.rdVerseFont = v; await rdChanged();
-        })
-      );
 
     {
       // 접었다 펼 수 있는 "번들 글꼴" 구역. 평소엔 접어 둬서 설정 화면이 길어지지
