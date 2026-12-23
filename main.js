@@ -2227,11 +2227,17 @@ function buildBody(root, cfg, blocksOut = null) {
         const sp = smmDocxSpacing(c);
         const shadeHex = child.shade ? smmGetDocxShadeColor(child.shade.color, child.shade.level) : null;
         if (blocksOut) {
-          blocksOut.push({ runs, indentChars: 0, hangChars: 0, beforeTwip: 240, afterTwip: Math.round(sp.afterTwip * 1.3), shadeColor: shadeHex, isBoxed: false });
+          const empty12Runs = [{ text: '', font: c.docxFontBody, size: 12 }];
+          blocksOut.push({ runs: empty12Runs, indentChars: 0, hangChars: 0, beforeTwip: 0, afterTwip: 0, isBoxed: false });
+          blocksOut.push({ runs, indentChars: 0, hangChars: 0, beforeTwip: 0, afterTwip: 0, shadeColor: shadeHex, isBoxed: false });
+          blocksOut.push({ runs: empty12Runs, indentChars: 0, hangChars: 0, beforeTwip: 0, afterTwip: 0, isBoxed: false });
         } else {
           const shdTag = shadeHex ? `<w:shd w:val="clear" w:color="auto" w:fill="${shadeHex}"/>` : '';
-          blocks.push(`<w:p><w:pPr><w:spacing w:before="240" w:line="${sp.lineTwip}" w:lineRule="auto" w:after="${Math.round(sp.afterTwip * 1.3)}"/>${shdTag}</w:pPr>` +
+          const empty12p = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${sp.lineTwip}" w:lineRule="auto"/><w:rPr><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr></w:p>`;
+          blocks.push(empty12p);
+          blocks.push(`<w:p><w:pPr><w:spacing w:before="0" w:line="${sp.lineTwip}" w:lineRule="auto" w:after="0"/>${shdTag}</w:pPr>` +
             runs.map((r) => runXml(r, c)).join('') + '</w:p>');
+          blocks.push(empty12p);
         }
         walk(child, 0);
       } else if (child.kind === 'body') {
