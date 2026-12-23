@@ -867,51 +867,6 @@ function smmBuildColorHighlightExtension(plugin) {
   return smmMakeComposingSafePlugin(ViewPlugin, build, { selection: true });
 }
 
-const _smmViewRebuildState = new WeakMap();
-
-function _smmGetViewState(view) {
-  let st = _smmViewRebuildState.get(view);
-  if (!st) {
-    st = { timer: null, lastInputTs: 0, domComposing: false, hooksAttached: false };
-    _smmViewRebuildState.set(view, st);
-  }
-  if (!st.hooksAttached && view && view.contentDOM && view.contentDOM.addEventListener) {
-    st.hooksAttached = true;
-    const dom = view.contentDOM;
-    dom.addEventListener('compositionstart', () => { st.domComposing = true; st.lastInputTs = Date.now(); }, true);
-    dom.addEventListener('compositionend', () => { st.domComposing = false; st.lastInputTs = Date.now(); }, true);
-    dom.addEventListener('beforeinput', () => { st.lastInputTs = Date.now(); }, true);
-    dom.addEventListener('keydown', () => { st.lastInputTs = Date.now(); }, true);
-  }
-  return st;
-}
-
-function _smmScheduleSharedRebuild(view, onFlush) {
-  if (!view) return;
-  const st = _smmGetViewState(view);
-  if (!st.callbacks) st.callbacks = new Set();
-  if (onFlush) st.callbacks.add(onFlush);
-  if (st.timer) clearTimeout(st.timer);
-  const idleMs = 900;
-  const waitMs = Math.max(150, idleMs - (Date.now() - st.lastInputTs));
-  st.timer = setTimeout(() => {
-    st.timer = null;
-    if (!view || !view.contentDOM || !view.contentDOM.isConnected) return;
-    if (st.domComposing || view.composing || (Date.now() - st.lastInputTs < idleMs - 20)) {
-      if (st.callbacks && st.callbacks.size > 0) _smmScheduleSharedRebuild(view, null);
-      return;
-    }
-    const cbs = st.callbacks ? Array.from(st.callbacks) : [];
-    if (st.callbacks) st.callbacks.clear();
-    for (const cb of cbs) {
-      try { cb(); } catch (e) { /* 무시 */ }
-    }
-    if (cbs.length > 0) {
-      try { view.dispatch({}); } catch (e) { /* 무시 */ }
-    }
-  }, waitMs);
-}
-
 function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
   const trackSel = !!(opts && opts.selection);
   const trackGen = !!(opts && opts.gen);
@@ -920,59 +875,66 @@ function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
       constructor(view) {
         this.pendingRebuild = false;
         this.forceFlush = false;
-        this._view = view;
-        _smmGetViewState(view);
+        this.rebuildTimer = null;
         if (trackGen) this.gen = _smmEditorMarkExtGen;
         this.decorations = build(view);
       }
-      isComposingNow(view) {
-        const st = _smmGetViewState(view);
-        return !!(st.domComposing || (view && view.composing));
-      }
       scheduleRebuild(view) {
-        _smmScheduleSharedRebuild(view, () => {
-          if (this.pendingRebuild) this.forceFlush = true;
-        });
+        if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
+        this.rebuildTimer = setTimeout(() => {
+          this.rebuildTimer = null;
+          if (!view || view.composing) return;
+          if (this.pendingRebuild) {
+            this.forceFlush = true;
+            try { view.dispatch({}); } catch (e) { this.forceFlush = false; }
+          }
+        }, 180);
       }
       update(u) {
-        const st = _smmGetViewState(u.view);
-        if (this.isComposingNow(u.view)) {
-          st.lastInputTs = Date.now();
+        if (u.view.composing) {
           if (u.docChanged) {
             this.decorations = this.decorations.map(u.changes);
             this.pendingRebuild = true;
-            if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+            if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
           }
           return;
         }
         const genChanged = trackGen && this.gen !== _smmEditorMarkExtGen;
-        const isPaste = u.docChanged && u.transactions.some((tr) => tr.isUserEvent('input.paste'));
-        if (u.docChanged && !genChanged && !isPaste) {
+        let isInlineTyping = false;
+        if (u.docChanged && !u.viewportChanged && !genChanged) {
           const isTypingEvent = u.transactions.some((tr) =>
-            tr.isUserEvent('input.type') || tr.isUserEvent('delete.backward') || tr.isUserEvent('delete.forward')
+            tr.isUserEvent('input.type') || tr.isUserEvent('delete.backward')
           );
           if (isTypingEvent) {
-            st.lastInputTs = Date.now();
+            let hasNewline = false;
+            u.changes.iterChanges((_fA, _tA, _fB, _tB, inserted) => {
+              if (inserted.lines > 1) hasNewline = true;
+            });
+            if (!hasNewline) isInlineTyping = true;
           }
         }
-        const recentlyTyped = (Date.now() - st.lastInputTs) < 900;
-        const selChanged = trackSel && u.selectionSet;
-        if (!this.forceFlush && !genChanged && !isPaste && recentlyTyped && (u.docChanged || u.viewportChanged || selChanged || this.pendingRebuild)) {
-          if (u.docChanged) {
-            this.decorations = this.decorations.map(u.changes);
-          }
+        if (isInlineTyping || (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && u.docChanged)) {
+          this.decorations = this.decorations.map(u.changes);
           this.pendingRebuild = true;
           this.scheduleRebuild(u.view);
           return;
         }
+        if (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && !u.docChanged) {
+          this.scheduleRebuild(u.view);
+          return;
+        }
+        const selChanged = trackSel && u.selectionSet;
         if (this.forceFlush || this.pendingRebuild || genChanged || u.docChanged || u.viewportChanged || selChanged) {
+          if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
           this.forceFlush = false;
           this.pendingRebuild = false;
           if (trackGen) this.gen = _smmEditorMarkExtGen;
           this.decorations = build(u.view);
         }
       }
-      destroy() {}
+      destroy() {
+        if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
+      }
     },
     { decorations: (v) => v.decorations }
   );
@@ -7085,8 +7047,7 @@ class SmmPagesInspector {
     const s = this.plugin.settings;
     const isDark = this.colorMode === 'dark';
     const isReader = this.textTarget === 'reader';
-    const isReaderDark = s.rdTheme === '어둡게' || (s.rdTheme !== '밝게' && isDark);
-    const activeDark = isReader ? isReaderDark : isDark;
+    const activeDark = isDark;
 
     // 편집 화면 vs 강대상 미리보기 대상 전환 바
     const targetBar = container.createDiv({ cls: 'smm-pi-subtabs' });
@@ -7118,6 +7079,7 @@ class SmmPagesInspector {
     const effBodyPx = isReader ? getReaderBodyPx() : this.getEffectiveBodySizePx();
     const headingSteppers = [];
     let stVerseSz = null;
+    let stMarkSz = null;
 
     const refreshDynamicPlaceholders = () => {
       const nextEff = isReader ? getReaderBodyPx() : this.getEffectiveBodySizePx();
@@ -7126,6 +7088,9 @@ class SmmPagesInspector {
       }
       if (stVerseSz) {
         stVerseSz.setPlaceholder(`기본 ${nextEff}`);
+      }
+      if (stMarkSz) {
+        stMarkSz.setPlaceholder(`기본 ${nextEff}`);
       }
     };
 
@@ -7361,7 +7326,7 @@ class SmmPagesInspector {
       await this.saveAndRefresh(false);
       try { smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
     };
-    this.createFontSelect(cVfToggle, 'mmFontVerse', 'Freesentation 7 (기본)');
+    this.createFontSelect(cVfToggle, isReader ? 'rdFontVerse' : 'mmFontVerse', isReader ? '성경구절 공용 글꼴' : 'Freesentation 7 (기본)');
 
     if (!isReader) {
       const rVSz = secVerse.createDiv({ cls: 'smm-pi-row' });
@@ -7415,32 +7380,47 @@ class SmmPagesInspector {
     const secStrong = container.createDiv({ cls: 'smm-pi-section' });
     const headStrong = secStrong.createDiv({ cls: 'smm-pi-sec-head' });
     headStrong.createSpan({ text: '대지(✓) 줄 문장 · 기호 스타일' });
-    headStrong.createSpan({ cls: 'smm-pi-sec-sub', text: isDark ? '🌙 다크 기준' : '☀️ 라이트 기준' });
+    headStrong.createSpan({
+      cls: 'smm-pi-sec-sub',
+      text: (activeDark ? '🌙 다크' : '☀️ 라이트') + (isReader ? ' · 강대상' : ' 기준'),
+    });
 
     const rFont = secStrong.createDiv({ cls: 'smm-pi-row' });
     rFont.createSpan({ cls: 'smm-pi-label', text: '대지 줄 글꼴' });
     const cFont = rFont.createDiv({ cls: 'smm-pi-controls' });
-    this.createFontSelect(cFont, 'markLineFont', '본문 글꼴 그대로');
+    this.createFontSelect(cFont, isReader ? 'rdMarkLineFont' : 'markLineFont', '본문 글꼴 그대로');
 
     const rSize = secStrong.createDiv({ cls: 'smm-pi-row' });
     rSize.createSpan({ cls: 'smm-pi-label', text: '대지 줄 글자 크기 (px)' });
     const cSize = rSize.createDiv({ cls: 'smm-pi-controls' });
-    const stMarkSize = this.createStepper(cSize, {
-      value: s.markLineSize,
+    const initMarkPx = isReader
+      ? (smmNumOr(s.rdMarkLineScale, 0) > 0 ? Math.round(effBodyPx * smmNumOr(s.rdMarkLineScale, 1)) : '')
+      : s.markLineSize;
+    stMarkSz = this.createStepper(cSize, {
+      value: initMarkPx,
       placeholder: `기본 ${effBodyPx}`,
       step: 1,
       min: 10,
-      max: 60,
+      max: isReader ? 96 : 60,
       onChange: async (v) => {
-        s.markLineSize = v;
+        if (isReader) {
+          const curBody = getReaderBodyPx();
+          s.rdMarkLineScale = (v === '' || !Number.isFinite(Number(v)))
+            ? ''
+            : Math.round((Number(v) / curBody) * 100) / 100;
+        } else {
+          s.markLineSize = v;
+        }
         await this.saveAndRefresh(false);
       },
     });
     const rstMarkSize = cSize.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
     rstMarkSize.title = `기본 크기(${effBodyPx}px)로 초기화`;
     rstMarkSize.onclick = async () => {
-      s.markLineSize = '';
-      stMarkSize.setValue('');
+      if (isReader) s.rdMarkLineScale = '';
+      else s.markLineSize = '';
+      stMarkSz.setValue('');
+      stMarkSz.setPlaceholder(`기본 ${isReader ? getReaderBodyPx() : this.getEffectiveBodySizePx()}`);
       await this.saveAndRefresh(false);
     };
 
@@ -7448,9 +7428,11 @@ class SmmPagesInspector {
     rColor.createSpan({ cls: 'smm-pi-label', text: '기호 색 / 줄 글자색' });
     const cColor = rColor.createDiv({ cls: 'smm-pi-controls' });
     cColor.createSpan({ cls: 'smm-pi-sec-sub', text: '기호' });
-    this.createColorControl(cColor, 'markStrongColor', 'BF4E14', 'BF4E14');
+    this.createColorControl(cColor, isReader ? 'rdMarkColor' : 'markStrongColor', 'BF4E14', 'BF4E14');
     cColor.createSpan({ cls: 'smm-pi-sec-sub', text: '문장' });
-    if (isDark) {
+    if (isReader) {
+      this.createColorControl(cColor, 'rdMarkLineColor', '', activeDark ? 'E8D9A0' : '111827');
+    } else if (isDark) {
       this.createColorControl(cColor, 'markStrongTextColor', 'E8D9A0', 'E8D9A0');
     } else {
       this.createColorControl(cColor, 'markStrongLightTextColor', '', this.getDefaultNormalHex());
@@ -11514,10 +11496,12 @@ function smrStyleVars(s) {
   const headFont = String(s.rdFontHead || '').trim()
     ? smmFontStack(s.rdFontHead, 'rdhead')
     : bodyFont;
-  // 인용글 글꼴: 직접 고른 것이 가장 우선, 없으면 "성경구절 폰트 함께 쓰기" 설정을 따른다
-  const verseFont = String(s.rdFontVerse || '').trim()
-    ? smmFontStack(s.rdFontVerse, 'rdverse')
-    : (s.rdVerseFont !== false ? smmFontStackVerse(s.mmFontVerse, 'verse') : bodyFont);
+  // 인용글 글꼴: 체크 해제 시 본문 글꼴, 켜져 있으면 직접 고른 강대상 글꼴(rdFontVerse) 우선 → 없으면 공용 성경구절 글꼴
+  const verseFont = (s.rdVerseFont === false)
+    ? bodyFont
+    : (String(s.rdFontVerse || '').trim()
+        ? smmFontStack(s.rdFontVerse, 'rdverse')
+        : smmFontStackVerse(s.mmFontVerse, 'verse'));
   const body = n(s.rdSizeBody, 26);
   const out = {
     '--smr-font-body': bodyFont,
@@ -11529,8 +11513,14 @@ function smrStyleVars(s) {
     '--smr-mark-line-font': String(s.rdMarkLineFont || '').trim()
       ? smmFontStack(s.rdMarkLineFont, 'rdmarkline')
       : 'var(--smr-font-body)',
+    '--smr-mark-color': '#' + smmHexOr(s.rdMarkColor, 'BF4E14'),
+    '--smr-mark-scale': smmNumOr(s.rdMarkScale, 1.1) + 'em',
+    '--smr-mark-line-color': String(s.rdMarkLineColor || '').trim()
+      ? '#' + smmHexOr(s.rdMarkLineColor, 'E8D9A0')
+      : 'inherit',
+    '--smr-mark-line-scale': smmNumOr(s.rdMarkLineScale, 1) + 'em',
     '--smr-size-body': body + 'px',
-    '--smr-line': String(n(s.edLineHeight || s.rdLineHeight, 1.75)),
+    '--smr-line': String(n(s.rdLineHeight || s.edLineHeight, 1.75)),
     '--smr-para-gap': (n(s.rdParaGap, 0.7) + 'em'),
     // 0 도 뜻이 있으므로(들여쓰기 없음) smmNumOr 대신 직접 판단한다
     '--smr-indent': (function () {
@@ -13544,7 +13534,7 @@ class SermonMindmapPlugin extends Plugin {
         }
 
         // 2) 일반 Enter 줄바꿈 시 해당 줄 마지막 단어 오타 자동고침 예약
-        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
           try {
             if (this.settings && this.settings.edAutocorrectEnabled !== false) {
               const activeView = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
@@ -13552,9 +13542,8 @@ class SermonMindmapPlugin extends Plugin {
               if (editor) {
                 const preLine = editor.getCursor().line;
                 window.setTimeout(() => {
-                  if (editor.cm && (editor.cm.composing || editor.cm.compositionStarted)) return;
                   smmTryAutocorrectLineEnd(this, editor, preLine);
-                }, 25);
+                }, 15);
               }
             }
           } catch (err) { /* 무시 */ }
@@ -13606,19 +13595,17 @@ class SermonMindmapPlugin extends Plugin {
 
           if (it === 'insertLineBreak' || it === 'insertParagraph') {
             window.setTimeout(() => {
-              if (editor.cm && (editor.cm.composing || editor.cm.compositionStarted)) return;
               const c = editor.getCursor();
               if (c && c.line > 0) smmTryAutocorrectLineEnd(this, editor, c.line - 1);
-            }, 25);
+            }, 15);
             return;
           }
 
           const data = String(e.data || '');
           if (data && SMM_AUTOCORRECT_DELIM_RE.test(data.slice(-1))) {
             window.setTimeout(() => {
-              if (editor.cm && (editor.cm.composing || editor.cm.compositionStarted)) return;
               smmTryAutocorrectEditor(this, editor);
-            }, 15);
+            }, 10);
           }
         } catch (err) { /* 무시 */ }
       },
