@@ -1168,6 +1168,10 @@ const DEFAULT_SETTINGS = {
   edColorDarkVerse: '',
   edColorQuote: '',
   edColorDarkQuote: '',
+  edVerseRefBg: 'D9F2C4',
+  edVerseRefColor: '111827',
+  rdVerseRefBg: 'D9F2C4',
+  rdVerseRefColor: '111827',
   // 설교문(편집) 화면 — 제목 1~6단계 크기(px) 및 색상 (기본값: heading-colors 스니펫 및 마인드맵과 동일)
   edSizeH1: '', edSizeH2: '', edSizeH3: '', edSizeH4: '', edSizeH5: '', edSizeH6: '',
   edColorH1: M_COLOR_H1, edColorH2: M_COLOR_H2, edColorH3: M_COLOR_H3, edColorH4: M_COLOR_H4, edColorH5: M_COLOR_H5, edColorH6: M_COLOR_H6,
@@ -7374,6 +7378,14 @@ class SmmPagesInspector {
       this.createColorControl(cQCol, isDark ? 'edColorDarkQuote' : 'edColorQuote', '', isDark ? '7FB0FF' : '00558A');
     }
 
+    const rVRef = secVerse.createDiv({ cls: 'smm-pi-row' });
+    rVRef.createSpan({ cls: 'smm-pi-label', text: '(장:절) 배지 색' });
+    const cVRef = rVRef.createDiv({ cls: 'smm-pi-controls' });
+    cVRef.createSpan({ cls: 'smm-pi-sec-sub', text: '배경' });
+    this.createColorControl(cVRef, isReader ? 'rdVerseRefBg' : 'edVerseRefBg', 'D9F2C4', 'D9F2C4');
+    cVRef.createSpan({ cls: 'smm-pi-sec-sub', text: '글자' });
+    this.createColorControl(cVRef, isReader ? 'rdVerseRefColor' : 'edVerseRefColor', '111827', '111827');
+
     // 4. 대지(✓) 줄 전체 서식 (글꼴 · 크기 · 기호색 · 문장색)
     const secStrong = container.createDiv({ cls: 'smm-pi-section' });
     const headStrong = secStrong.createDiv({ cls: 'smm-pi-sec-head' });
@@ -11064,6 +11076,8 @@ function smrStyleVars(s) {
       ? '#' + smmHexOr(s.rdMarkLineColor, 'E8D9A0')
       : 'inherit',
     '--smr-mark-line-scale': smmNumOr(s.rdMarkLineScale, 1) + 'em',
+    '--smr-vref-bg': '#' + smmHexOr(s.rdVerseRefBg, 'D9F2C4'),
+    '--smr-vref-color': '#' + smmHexOr(s.rdVerseRefColor, '111827'),
     '--smr-size-body': body + 'px',
     '--smr-line': String(n(s.rdLineHeight || s.edLineHeight, 1.75)),
     '--smr-para-gap': (n(s.rdParaGap, 0.7) + 'em'),
@@ -13224,6 +13238,15 @@ class SermonMindmapPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: 'smm-toggle-underline',
+      name: '선택된 텍스트 밑줄 활성화/비활성화',
+      hotkeys: [{ modifiers: ['Mod'], key: 'U' }],
+      editorCallback: (editor) => {
+        smmToggleInlineWrapper(editor, 'underline');
+      },
+    });
+
+    this.addCommand({
       id: 'smm-open-autocorrect-modal',
       name: '오타 자동고침(자동 대치) 단어장 열기 / 등록',
       callback: () => {
@@ -13466,18 +13489,32 @@ class SermonMindmapPlugin extends Plugin {
       callback: () => smmDownloadAndInstallData(this),
     });
 
-    // 파일 우클릭 메뉴
+    // 파일 우클릭 / 우측 상단 점 3개(⋯) 메뉴
     this.registerEvent(
-      this.app.workspace.on('file-menu', (menu, file, source) => {
-        // 편집 화면 오른쪽 위 점 3개(⋯) 메뉴 — 맨 위에 '설교문 미리보기'를 넣는다.
+      this.app.workspace.on('file-menu', (menu, file, source, leaf) => {
+        // 우측 상단 점 3개(⋯) 메뉴 — 최상단에 '설교문 미리보기' / '설교문 미리보기 해제' 배치
         if (source === 'more-options' && file && file.extension === 'md') {
-          menu.addItem((item) =>
+          const curLeaf = leaf || this.app.workspace.activeLeaf;
+          const isReader = !!(curLeaf && curLeaf.view && typeof curLeaf.view.getViewType === 'function' && curLeaf.view.getViewType() === VIEW_TYPE_READ);
+          let added = null;
+          menu.addItem((item) => {
+            added = item;
             item
-              .setTitle('설교문 미리보기')
-              .setIcon('mic')
-              .setSection('pane')
-              .onClick(() => this.toggleReader())
-          );
+              .setTitle(isReader ? '설교문 미리보기 해제' : '설교문 미리보기')
+              .setIcon(isReader ? 'mic-off' : 'mic')
+              .onClick(() => this.toggleReader(curLeaf));
+          });
+          try {
+            if (added && Array.isArray(menu.items) && menu.items.length > 1) {
+              const firstSec = menu.items[0] && menu.items[0].section;
+              if (firstSec && typeof added.setSection === 'function') added.setSection(firstSec);
+              const idx = menu.items.indexOf(added);
+              if (idx > 0) {
+                menu.items.splice(idx, 1);
+                menu.items.unshift(added);
+              }
+            }
+          } catch (e) { /* 무시 */ }
         }
         if (file && file.extension === 'md') {
           menu.addItem((item) =>
@@ -14252,6 +14289,10 @@ class SermonMindmapPlugin extends Plugin {
       `--smr-mark-line-color: ${String(s.rdMarkLineColor || '').trim() ? '#' + smmHexOr(s.rdMarkLineColor, 'E8D9A0') : 'inherit'};` +
       `--smr-mark-line-font: ${String(s.rdMarkLineFont || '').trim() ? smmFontStack(s.rdMarkLineFont, 'rdmarkline') : 'inherit'};` +
       `--smr-mark-line-scale: ${smmNumOr(s.rdMarkLineScale, 1)}em;` +
+      `--smm-ed-vref-bg: #${smmHexOr(s.edVerseRefBg, 'D9F2C4')};` +
+      `--smm-ed-vref-color: #${smmHexOr(s.edVerseRefColor, '111827')};` +
+      `--smr-vref-bg: #${smmHexOr(s.rdVerseRefBg, 'D9F2C4')};` +
+      `--smr-vref-color: #${smmHexOr(s.rdVerseRefColor, '111827')};` +
       '}' +
       smmEditorVerseCss(s) +
       smmMarkLineCss(s) +

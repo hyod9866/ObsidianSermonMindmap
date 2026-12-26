@@ -346,8 +346,8 @@
    규칙(.smm-node.smm-verse *, 클래스 2개)보다 우선하도록 클래스 3개짜리 선택자를 씀. */
 .smm-node.smm-verse .smm-verse-ref,
 .smm-node .smm-verse-ref {
-  background: #D9F2C4 !important;
-  color: #111827 !important;
+  background: var(--smm-ed-vref-bg, #D9F2C4) !important;
+  color: var(--smm-ed-vref-color, #111827) !important;
   font-family: var(--font-text) !important;
   font-weight: 700;
   padding: 0 5px;
@@ -363,8 +363,8 @@
    본문에 Ctrl/Cmd+Shift+H로 강조한 일반 <mark>(노란 하이라이트)는 그대로 둔다. */
 .smm-node blockquote mark.smm-verse-ref,
 .smm-node blockquote span.smm-verse-ref {
-  background: #D9F2C4 !important;
-  color: #111827 !important;
+  background: var(--smm-ed-vref-bg, #D9F2C4) !important;
+  color: var(--smm-ed-vref-color, #111827) !important;
   font-family: var(--font-text) !important;
   font-weight: 700;
   padding: 0 5px;
@@ -651,8 +651,8 @@
 .cm-editor .cm-line .smm-verse-ref.smm-verse-ref,
 .markdown-source-view .cm-line .smm-verse-ref.smm-verse-ref,
 .markdown-rendered .smm-verse-ref.smm-verse-ref {
-  background: #D9F2C4 !important;
-  color: #111827 !important;
+  background: var(--smm-ed-vref-bg, #D9F2C4) !important;
+  color: var(--smm-ed-vref-color, #111827) !important;
   font-weight: 700;
   padding: 0 4px;
   border-radius: 4px;
@@ -1139,8 +1139,8 @@
    4개까지 겹쳐도 이기도록, 일부러 class를 여러 번 넣어(같은 class라도 CSS 명시도 계산에서
    매번 더해짐) 더 구체적인 선택자로 만듦. */
 .smr-root .smr-flow .smm-verse-ref.smm-verse-ref.smm-verse-ref {
-  background: #D9F2C4 !important;
-  color: #111827 !important;
+  background: var(--smr-vref-bg, #D9F2C4) !important;
+  color: var(--smr-vref-color, #111827) !important;
   /* 글꼴은 따로 정하지 않고 그 줄의 글꼴을 그대로 따른다 — 성경구절 줄이면 구절과 같은
      성경구절 글꼴, 일반 문단이면 본문 글꼴. (예전엔 본문 글꼴로 고정해서 한 줄 안에
      글꼴이 두 개로 보였음) 크기는 제목 안에 있어도 항상 본문 크기. */
