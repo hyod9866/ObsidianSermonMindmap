@@ -867,43 +867,83 @@ function smmBuildColorHighlightExtension(plugin) {
   return smmMakeComposingSafePlugin(ViewPlugin, build, { selection: true });
 }
 
+const _smmViewFlushRegistry = new WeakMap();
+
+function _smmGetViewFlushEntry(view) {
+  let entry = _smmViewFlushRegistry.get(view);
+  if (!entry) {
+    entry = { timer: null, plugins: new Set() };
+    _smmViewFlushRegistry.set(view, entry);
+  }
+  return entry;
+}
+
+function _smmCancelViewFlush(view) {
+  const entry = _smmViewFlushRegistry.get(view);
+  if (entry && entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+}
+
+function _smmScheduleViewFlush(view, inst, delayMs) {
+  if (!view) return;
+  const entry = _smmGetViewFlushEntry(view);
+  entry.plugins.add(inst);
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    if (!view || !view.dom || !view.dom.isConnected) return;
+    if (view.composing) {
+      // 조합 중이면 DOM을 건드리지 않고 조합 종료 후 다시 시도한다
+      _smmScheduleViewFlush(view, inst, delayMs);
+      return;
+    }
+    let anyPending = false;
+    for (const p of entry.plugins) {
+      if (p.pendingRebuild) {
+        p.forceFlush = true;
+        anyPending = true;
+      }
+    }
+    if (anyPending) {
+      try {
+        view.dispatch({});
+      } catch (e) {
+        for (const p of entry.plugins) p.forceFlush = false;
+      }
+    }
+  }, delayMs);
+}
+
 function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
   const trackSel = !!(opts && opts.selection);
   const trackGen = !!(opts && opts.gen);
+  const FLUSH_DELAY_MS = 280;
   return ViewPlugin.fromClass(
     class {
       constructor(view) {
+        this.view = view;
         this.pendingRebuild = false;
         this.forceFlush = false;
-        this.rebuildTimer = null;
         if (trackGen) this.gen = _smmEditorMarkExtGen;
         this.decorations = build(view);
       }
-      scheduleRebuild(view) {
-        if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
-        this.rebuildTimer = setTimeout(() => {
-          this.rebuildTimer = null;
-          if (!view || view.composing) return;
-          if (this.pendingRebuild) {
-            this.forceFlush = true;
-            try { view.dispatch({}); } catch (e) { this.forceFlush = false; }
-          }
-        }, 180);
-      }
       update(u) {
+        this.view = u.view;
         if (u.view.composing) {
           if (u.docChanged) {
             this.decorations = this.decorations.map(u.changes);
             this.pendingRebuild = true;
-            if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
+            _smmCancelViewFlush(u.view);
           }
           return;
         }
         const genChanged = trackGen && this.gen !== _smmEditorMarkExtGen;
         let isInlineTyping = false;
-        if (u.docChanged && !u.viewportChanged && !genChanged) {
+        if (u.docChanged && !u.viewportChanged && !genChanged && !this.forceFlush) {
           const isTypingEvent = u.transactions.some((tr) =>
-            tr.isUserEvent('input.type') || tr.isUserEvent('delete.backward')
+            tr.isUserEvent('input.type') || tr.isUserEvent('input') || tr.isUserEvent('delete.backward')
           );
           if (isTypingEvent) {
             let hasNewline = false;
@@ -916,16 +956,15 @@ function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
         if (isInlineTyping || (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && u.docChanged)) {
           this.decorations = this.decorations.map(u.changes);
           this.pendingRebuild = true;
-          this.scheduleRebuild(u.view);
+          _smmScheduleViewFlush(u.view, this, FLUSH_DELAY_MS);
           return;
         }
         if (this.pendingRebuild && !this.forceFlush && !u.viewportChanged && !genChanged && !u.docChanged) {
-          this.scheduleRebuild(u.view);
+          _smmScheduleViewFlush(u.view, this, FLUSH_DELAY_MS);
           return;
         }
         const selChanged = trackSel && u.selectionSet;
         if (this.forceFlush || this.pendingRebuild || genChanged || u.docChanged || u.viewportChanged || selChanged) {
-          if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
           this.forceFlush = false;
           this.pendingRebuild = false;
           if (trackGen) this.gen = _smmEditorMarkExtGen;
@@ -933,7 +972,14 @@ function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
         }
       }
       destroy() {
-        if (this.rebuildTimer) { clearTimeout(this.rebuildTimer); this.rebuildTimer = null; }
+        const entry = this.view ? _smmViewFlushRegistry.get(this.view) : null;
+        if (entry) {
+          entry.plugins.delete(this);
+          if (entry.plugins.size === 0 && entry.timer) {
+            clearTimeout(entry.timer);
+            entry.timer = null;
+          }
+        }
       }
     },
     { decorations: (v) => v.decorations }
@@ -8643,14 +8689,25 @@ function smmHasVMarkDisabledFrontmatter(text) {
     /^(?:서식|doc_profile)\s*:\s*["']?(?:일반\s*문서|general)["']?/im.test(fm[1]);
 }
 
+const _smmClassifyLineMarksCache = new WeakMap();
+
 function smmClassifyLineMarks(doc, plugin) {
+  const cacheKey = _smmEditorMarkExtGen + ':' + (plugin ? '1' : '0');
+  if (doc && typeof doc === 'object') {
+    const cached = _smmClassifyLineMarksCache.get(doc);
+    if (cached && cached.key === cacheKey) return cached.marks;
+  }
   const marks = new Map(); // 줄 번호(1-based) -> 표시 글자
-  if (smmHasVMarkDisabledFrontmatter(doc.toString())) return marks;
+  const docStr = doc.toString();
+  if (smmHasVMarkDisabledFrontmatter(docStr)) {
+    if (doc && typeof doc === 'object') _smmClassifyLineMarksCache.set(doc, { key: cacheKey, marks });
+    return marks;
+  }
   const fmEndLine = smmGetFrontmatterEndLine(doc);
   // 목록(list) 줄이 "강등"되어 표시를 받을 때 쓸 구조적 깊이를 마인드맵·워드
   // 내보내기·설교문 미리보기와 똑같은 기준(smmComputeListLineInfo →
   // smmNodeDepth)으로 미리 계산해 둔다.
-  const listLineInfo = smmComputeListLineInfo(doc.toString());
+  const listLineInfo = smmComputeListLineInfo(docStr);
   const cfg = plugin ? plugin.settings : null;
   const lineMarks = smmGetLineMarks(cfg);
   let fence = null;
@@ -8722,6 +8779,9 @@ function smmClassifyLineMarks(doc, plugin) {
     }
     prevKind = 'plain';
   }
+  if (doc && typeof doc === 'object') {
+    _smmClassifyLineMarksCache.set(doc, { key: cacheKey, marks });
+  }
   return marks;
 }
 
@@ -8760,7 +8820,14 @@ function smmBuildEditorVMarkExtension(plugin) {
       span.setAttribute('aria-hidden', 'true');
       return span;
     }
-    eq(other) { return other instanceof MarkWidget && other.ch === this.ch; }
+    eq(other) {
+      if (!(other instanceof MarkWidget)) return false;
+      if (other.ch === this.ch) return true;
+      if (typeof other.ch === 'object' && other.ch && typeof this.ch === 'object' && this.ch) {
+        return other.ch.mark === this.ch.mark && (other.ch.depth || 0) === (this.ch.depth || 0) && !!other.ch.isSub === !!this.ch.isSub;
+      }
+      return false;
+    }
     ignoreEvent() { return true; }
   }
   let lastBuildGen = -1;
@@ -8995,7 +9062,7 @@ function smmBuildEditorListDemotedLineExtension(plugin) {
     try {
       if (!plugin.settings || plugin.settings.edShowVMark === false) return builder.finish();
       const doc = view.state.doc;
-      const marks = smmClassifyLineMarks(doc);
+      const marks = smmClassifyLineMarks(doc, plugin);
       for (const { from, to } of view.visibleRanges) {
         let pos = from;
         while (pos <= to) {
@@ -13093,16 +13160,18 @@ class SermonMindmapPlugin extends Plugin {
         }
 
         // 2) 일반 Enter 줄바꿈 시 해당 줄 마지막 단어 오타 자동고침 예약
-        if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
           try {
             if (this.settings && this.settings.edAutocorrectEnabled !== false) {
               const activeView = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
               const editor = activeView && activeView.editor;
-              if (editor) {
+              if (editor && !(editor.cm && editor.cm.composing)) {
                 const preLine = editor.getCursor().line;
+                this._lastEnterAutocorrectTs = Date.now();
                 window.setTimeout(() => {
+                  if (editor.cm && editor.cm.composing) return;
                   smmTryAutocorrectLineEnd(this, editor, preLine);
-                }, 15);
+                }, 20);
               }
             }
           } catch (err) { /* 무시 */ }
@@ -13143,28 +13212,34 @@ class SermonMindmapPlugin extends Plugin {
       (e) => {
         try {
           if (!this.settings || this.settings.edAutocorrectEnabled === false) return;
+          if (e.isComposing) return;
           const t = e.target;
           if (t && t.closest && t.closest('.modal, .smm-pages-inspector, .smm-edit, input, textarea')) return;
           const it = String(e.inputType || '');
-          if (it.startsWith('delete') || it.startsWith('history') || it.indexOf('Paste') !== -1 || it.indexOf('Drop') !== -1) return;
+          if (it === 'insertCompositionText' || it.startsWith('delete') || it.startsWith('history') || it.indexOf('Paste') !== -1 || it.indexOf('Drop') !== -1) return;
 
           const activeView = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
           if (!activeView || !activeView.editor) return;
           const editor = activeView.editor;
+          if (editor.cm && editor.cm.composing) return;
 
           if (it === 'insertLineBreak' || it === 'insertParagraph') {
+            if (Date.now() - (this._lastEnterAutocorrectTs || 0) < 120) return;
+            this._lastEnterAutocorrectTs = Date.now();
             window.setTimeout(() => {
+              if (editor.cm && editor.cm.composing) return;
               const c = editor.getCursor();
               if (c && c.line > 0) smmTryAutocorrectLineEnd(this, editor, c.line - 1);
-            }, 15);
+            }, 20);
             return;
           }
 
           const data = String(e.data || '');
           if (data && SMM_AUTOCORRECT_DELIM_RE.test(data.slice(-1))) {
             window.setTimeout(() => {
+              if (editor.cm && editor.cm.composing) return;
               smmTryAutocorrectEditor(this, editor);
-            }, 10);
+            }, 15);
           }
         } catch (err) { /* 무시 */ }
       },
