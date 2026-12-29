@@ -12025,6 +12025,32 @@ class SermonReaderView extends TextFileView {
   getIcon() { return 'mic'; }
   canAcceptExtension(ext) { return ext === 'md'; }
 
+  // 아이패드·데스크톱 설교문 미리보기 화면의 우측 상단 점 3개(⋯) / 탭 메뉴 최상단에 해제 버튼 표시
+  onPaneMenu(menu, source) {
+    super.onPaneMenu(menu, source);
+    if (source === 'more-options' || source === 'tab-header') {
+      let added = null;
+      menu.addItem((item) => {
+        added = item;
+        item
+          .setTitle('설교문 미리보기 해제')
+          .setIcon('mic-off')
+          .onClick(() => this.plugin.toggleReader(this.leaf));
+      });
+      try {
+        if (added && Array.isArray(menu.items) && menu.items.length > 1) {
+          const firstSec = menu.items[0] && menu.items[0].section;
+          if (firstSec && typeof added.setSection === 'function') added.setSection(firstSec);
+          const idx = menu.items.indexOf(added);
+          if (idx > 0) {
+            menu.items.splice(idx, 1);
+            menu.items.unshift(added);
+          }
+        }
+      } catch (e) { /* 무시 */ }
+    }
+  }
+
   // 읽기 전용이므로 원문을 그대로 돌려주고, 저장으로 인한 변경은 일어나지 않는다
   getViewData() { return this.md; }
   clear() { this.md = ''; }
@@ -13567,29 +13593,31 @@ class SermonMindmapPlugin extends Plugin {
     // 파일 우클릭 / 우측 상단 점 3개(⋯) 메뉴
     this.registerEvent(
       this.app.workspace.on('file-menu', (menu, file, source, leaf) => {
-        // 우측 상단 점 3개(⋯) 메뉴 — 최상단에 '설교문 미리보기' / '설교문 미리보기 해제' 배치
+        // 우측 상단 점 3개(⋯) 메뉴 — 최상단에 '설교문 미리보기' 배치 (해제 항목은 SermonReaderView.onPaneMenu에서 최상단 처리)
         if (source === 'more-options' && file && file.extension === 'md') {
           const curLeaf = leaf || this.app.workspace.activeLeaf;
           const isReader = !!(curLeaf && curLeaf.view && typeof curLeaf.view.getViewType === 'function' && curLeaf.view.getViewType() === VIEW_TYPE_READ);
-          let added = null;
-          menu.addItem((item) => {
-            added = item;
-            item
-              .setTitle(isReader ? '설교문 미리보기 해제' : '설교문 미리보기')
-              .setIcon(isReader ? 'mic-off' : 'mic')
-              .onClick(() => this.toggleReader(curLeaf));
-          });
-          try {
-            if (added && Array.isArray(menu.items) && menu.items.length > 1) {
-              const firstSec = menu.items[0] && menu.items[0].section;
-              if (firstSec && typeof added.setSection === 'function') added.setSection(firstSec);
-              const idx = menu.items.indexOf(added);
-              if (idx > 0) {
-                menu.items.splice(idx, 1);
-                menu.items.unshift(added);
+          if (!isReader) {
+            let added = null;
+            menu.addItem((item) => {
+              added = item;
+              item
+                .setTitle('설교문 미리보기')
+                .setIcon('mic')
+                .onClick(() => this.toggleReader(curLeaf));
+            });
+            try {
+              if (added && Array.isArray(menu.items) && menu.items.length > 1) {
+                const firstSec = menu.items[0] && menu.items[0].section;
+                if (firstSec && typeof added.setSection === 'function') added.setSection(firstSec);
+                const idx = menu.items.indexOf(added);
+                if (idx > 0) {
+                  menu.items.splice(idx, 1);
+                  menu.items.unshift(added);
+                }
               }
-            }
-          } catch (e) { /* 무시 */ }
+            } catch (e) { /* 무시 */ }
+          }
         }
         if (file && file.extension === 'md') {
           menu.addItem((item) =>
