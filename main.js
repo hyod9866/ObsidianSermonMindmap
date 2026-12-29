@@ -10602,7 +10602,6 @@ const VIEW_TYPE_READ = 'sermon-reader-view';
  *  코드블록(``` 또는 ~~~) 안쪽은 건드리지 않는다. */
 function smrTidyHighlightSpacing(md) {
   const src = String(md == null ? '' : md);
-  const hideVMark = (cfg && cfg.rdShowVMark === false) || smmHasVMarkDisabledFrontmatter(src);
   const lines = src.split('\n');
   let fence = null; // 여는 펜스 문자를 기억해 뒀다가 같은 문자로 닫힐 때만 빠져나온다
   for (let i = 0; i < lines.length; i++) {
