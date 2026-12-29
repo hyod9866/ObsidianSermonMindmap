@@ -7505,14 +7505,25 @@ class SmmPagesInspector {
     rVfToggle.createSpan({ cls: 'smm-pi-label', text: '성경구절 전용 글꼴' });
     const cVfToggle = rVfToggle.createDiv({ cls: 'smm-pi-controls' });
     const vfKey = isReader ? 'rdVerseFont' : 'edVerseFont';
-    const vfChk = cVfToggle.createEl('input', { type: 'checkbox' });
-    vfChk.checked = isReader ? (s.rdVerseFont !== false) : !!s.edVerseFont;
-    vfChk.onchange = async () => {
-      s[vfKey] = vfChk.checked;
-      await this.saveAndRefresh(false);
+    const vfSel = this.createFontSelect(cVfToggle, isReader ? 'rdFontVerse' : 'mmFontVerse', isReader ? '성경구절 공용 글꼴' : 'Freesentation 7 (기본)');
+    const offOpt = vfSel.createEl('option', { value: '__OFF__', text: '사용 안 함 (본문 글꼴)' });
+    if (vfSel.firstChild && vfSel.firstChild.nextSibling) {
+      vfSel.insertBefore(offOpt, vfSel.firstChild.nextSibling);
+    }
+    const vfIsOff = isReader ? (s.rdVerseFont === false) : !s.edVerseFont;
+    if (vfIsOff) offOpt.selected = true;
+    const origVfOnChange = vfSel.onchange;
+    vfSel.onchange = async () => {
+      if (vfSel.value === '__OFF__') {
+        s[vfKey] = false;
+        await this.saveAndRefresh(false);
+        try { smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
+        return;
+      }
+      s[vfKey] = true;
+      if (origVfOnChange) await origVfOnChange();
       try { smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
     };
-    this.createFontSelect(cVfToggle, isReader ? 'rdFontVerse' : 'mmFontVerse', isReader ? '성경구절 공용 글꼴' : 'Freesentation 7 (기본)');
 
     if (!isReader) {
       const rVSz = secVerse.createDiv({ cls: 'smm-pi-row' });

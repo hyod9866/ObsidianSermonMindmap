@@ -1039,14 +1039,20 @@
      홀로 남는 것보다 위쪽이 잘리는 게 훨씬 나쁘므로, 이 속성들을 뺐다. */
 }
 
-.smr-flow h1 { font-size: var(--smr-size-h1); color: var(--smr-h1); }
+body .smr-root .smr-flow.markdown-rendered h1,
+.smr-root .smr-flow h1 { font-size: var(--smr-size-h1); color: var(--smr-h1) !important; }
 /* 맨 처음 노트 제목과 본문 사이에 한 줄 정도 더 띄운다 */
 .smr-flow h1.smr-doc-title { margin-bottom: 1.3em; }
-.smr-flow h2 { font-size: var(--smr-size-h2); color: var(--smr-h2); }
-.smr-flow h3 { font-size: var(--smr-size-h3); color: var(--smr-h3); }
-.smr-flow h4 { font-size: var(--smr-size-h4); color: var(--smr-h4); }
-.smr-flow h5 { font-size: var(--smr-size-h5); color: var(--smr-h5); }
-.smr-flow h6 { font-size: var(--smr-size-h6); color: var(--smr-h6); }
+body .smr-root .smr-flow.markdown-rendered h2,
+.smr-root .smr-flow h2 { font-size: var(--smr-size-h2); color: var(--smr-h2) !important; }
+body .smr-root .smr-flow.markdown-rendered h3,
+.smr-root .smr-flow h3 { font-size: var(--smr-size-h3); color: var(--smr-h3) !important; }
+body .smr-root .smr-flow.markdown-rendered h4,
+.smr-root .smr-flow h4 { font-size: var(--smr-size-h4); color: var(--smr-h4) !important; }
+body .smr-root .smr-flow.markdown-rendered h5,
+.smr-root .smr-flow h5 { font-size: var(--smr-size-h5); color: var(--smr-h5) !important; }
+body .smr-root .smr-flow.markdown-rendered h6,
+.smr-root .smr-flow h6 { font-size: var(--smr-size-h6); color: var(--smr-h6) !important; }
 
 /* 테마나 CSS 스니펫이 글자를 투명하게 만드는 기법(-webkit-text-fill-color,
    background-clip: text 등)을 쓰면 읽기 모드에서 글이 아예 안 보인다.
