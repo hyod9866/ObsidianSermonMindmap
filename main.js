@@ -7645,7 +7645,7 @@ class SmmPagesInspector {
     headDefMark.createSpan({ text: '단계별 기본 기호 (문서 전체)' });
 
     const rShowV = secDefMark.createDiv({ cls: 'smm-pi-row' });
-    rShowV.createSpan({ cls: 'smm-pi-label', text: '몸말 줄 깊이 기호 표시' });
+    rShowV.createSpan({ cls: 'smm-pi-label', text: '대지 기호 표시' });
     const cShowV = rShowV.createDiv({ cls: 'smm-pi-controls' });
     const chkShowV = cShowV.createEl('input', { type: 'checkbox' });
     chkShowV.checked = s.edShowVMark !== false;
@@ -7677,7 +7677,7 @@ class SmmPagesInspector {
     makeIconRow('3단계 (세부)', 'markSubIcon', ['-', '·', '▪', '▫'], '-');
 
     const rMarkSz = secDefMark.createDiv({ cls: 'smm-pi-row' });
-    rMarkSz.createSpan({ cls: 'smm-pi-label', text: '깊이 기호 크기 (px)' });
+    rMarkSz.createSpan({ cls: 'smm-pi-label', text: '대지 기호 크기 (px)' });
     const cMarkSz = rMarkSz.createDiv({ cls: 'smm-pi-controls' });
     const stEdMarkSz = this.createStepper(cMarkSz, {
       value: smmNumOr(s.edMarkSize, 0) >= 6 ? s.edMarkSize : '',
