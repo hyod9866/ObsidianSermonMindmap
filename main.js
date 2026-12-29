@@ -986,6 +986,146 @@ function smmMakeComposingSafePlugin(ViewPlugin, build, opts) {
   );
 }
 
+/**
+ * 옵시디언 내장 목록 내어쓰기 플러그인(indentCache/updateDomInternal)이
+ * 한글 IME 조합 중(view.composing) 또는 일반 본문 타이핑(characterData)마다
+ * lineEl.style.textIndent / paddingInlineStart를 지웠다 다시 쓰며 동기 리플로우를
+ * 일으켜 줄 오른쪽 끝에서 자음이 씹히는 문제를 차단한다.
+ */
+function smmBuildListIndentImeGuardExtension() {
+  let cmView;
+  try { cmView = require('@codemirror/view'); } catch (e) { return null; }
+  const { ViewPlugin } = cmView || {};
+  if (!ViewPlugin) return null;
+
+  return ViewPlugin.fromClass(class {
+    constructor(view) {
+      this.view = view;
+      this.patched = null;
+      this.origCheckMutations = null;
+      this.origRequestUpdateDom = null;
+      this.origUpdateDomInternal = null;
+      this.deferredAfterCompose = false;
+      this.deferTimer = null;
+      this.patchTarget(view);
+    }
+    findIndentPlugin(view) {
+      if (!view || !Array.isArray(view.plugins)) return null;
+      for (let i = 0; i < view.plugins.length; i++) {
+        const val = view.plugins[i] && view.plugins[i].value;
+        if (
+          val &&
+          val.indentCache instanceof Map &&
+          typeof val.updateDomInternal === 'function' &&
+          typeof val.checkMutations === 'function' &&
+          typeof val.requestUpdateDom === 'function'
+        ) {
+          return val;
+        }
+      }
+      return null;
+    }
+    scheduleDeferred(target) {
+      if (this.deferTimer) clearTimeout(this.deferTimer);
+      this.deferTimer = setTimeout(() => {
+        this.deferTimer = null;
+        const v = this.view;
+        if (!v || !v.dom || !v.dom.isConnected) return;
+        if (v.composing) {
+          this.scheduleDeferred(target);
+          return;
+        }
+        if (this.deferredAfterCompose && this.origRequestUpdateDom) {
+          this.deferredAfterCompose = false;
+          try { this.origRequestUpdateDom.call(target); } catch (e) { /* 무시 */ }
+        }
+      }, 140);
+    }
+    patchTarget(view) {
+      if (this.patched) return;
+      const target = this.findIndentPlugin(view);
+      if (!target || target.__smmImeGuarded) return;
+      const self = this;
+      this.patched = target;
+      this.origCheckMutations = target.checkMutations;
+      this.origRequestUpdateDom = target.requestUpdateDom;
+      this.origUpdateDomInternal = target.updateDomInternal;
+      target.__smmImeGuarded = true;
+
+      target.checkMutations = function (records) {
+        const v = this.view;
+        if (v && v.composing) {
+          return;
+        }
+        if (Array.isArray(records) && records.length > 0) {
+          const filtered = [];
+          for (let i = 0; i < records.length; i++) {
+            const rec = records[i];
+            if (rec.type === 'characterData') {
+              const parent = rec.target && rec.target.parentElement;
+              const isPrefixSpan = !!(
+                parent &&
+                typeof parent.closest === 'function' &&
+                parent.closest('.cm-formatting-list, .cm-formatting-quote, .cm-indent, .cm-hmd-list-indent')
+              );
+              if (!isPrefixSpan) continue;
+            }
+            filtered.push(rec);
+          }
+          if (filtered.length === 0) return;
+          return self.origCheckMutations.call(this, filtered);
+        }
+        return self.origCheckMutations.call(this, records);
+      };
+
+      target.requestUpdateDom = function (...args) {
+        const v = this.view;
+        if (v && v.composing) {
+          self.deferredAfterCompose = true;
+          if (self.deferTimer) { clearTimeout(self.deferTimer); self.deferTimer = null; }
+          return;
+        }
+        return self.origRequestUpdateDom.apply(this, args);
+      };
+
+      target.updateDomInternal = function () {
+        const v = this.view;
+        if (v && v.composing) {
+          self.deferredAfterCompose = true;
+          return;
+        }
+        return self.origUpdateDomInternal.call(this);
+      };
+    }
+    update(u) {
+      this.view = u.view;
+      if (!this.patched) this.patchTarget(u.view);
+      if (u.view.composing) {
+        if (this.deferTimer) { clearTimeout(this.deferTimer); this.deferTimer = null; }
+        return;
+      }
+      if (this.patched && this.deferredAfterCompose) {
+        this.scheduleDeferred(this.patched);
+      }
+    }
+    destroy() {
+      if (this.deferTimer) { clearTimeout(this.deferTimer); this.deferTimer = null; }
+      if (this.patched) {
+        try {
+          if (this.origCheckMutations) this.patched.checkMutations = this.origCheckMutations;
+          if (this.origRequestUpdateDom) this.patched.requestUpdateDom = this.origRequestUpdateDom;
+          if (this.origUpdateDomInternal) this.patched.updateDomInternal = this.origUpdateDomInternal;
+          delete this.patched.__smmImeGuarded;
+        } catch (e) { /* 무시 */ }
+        this.patched = null;
+        this.origCheckMutations = null;
+        this.origRequestUpdateDom = null;
+        this.origUpdateDomInternal = null;
+      }
+    }
+  });
+}
+
 function smmBuildInlineHtmlFormatExtension() {
   let cmView, cmState;
   try { cmView = require('@codemirror/view'); cmState = require('@codemirror/state'); } catch (e) { return null; }
@@ -12962,6 +13102,12 @@ class SermonMindmapPlugin extends Plugin {
     try {
       const verseRefExt = smmBuildVerseRefBadgeExtension(this);
       if (verseRefExt) this.registerEditorExtension(verseRefExt);
+    } catch (e) { /* 무시 */ }
+    // 옵시디언 내장 목록 들여쓰기 플러그인(VD)이 한글 조합 중 textIndent/paddingInlineStart를
+    // 지웠다 다시 쓰며 줄 오른쪽 끝 자음 씹힘을 유발하는 문제를 차단한다.
+    try {
+      const listIndentImeGuardExt = smmBuildListIndentImeGuardExtension();
+      if (listIndentImeGuardExt) this.registerEditorExtension(listIndentImeGuardExt);
     } catch (e) { /* 무시 */ }
     // 색 하이라이트(==🔴 글자==)를 모르는 옛 옵시디언(아이패드 앱 등)에서도 편집 화면에 색으로 보이게 한다.
     // 아는 옵시디언(PC 1.14+)에서는 스스로 꺼져 있다. 화면 표시일 뿐이라 안 되더라도 조용히 넘어간다.
