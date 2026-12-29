@@ -7831,6 +7831,22 @@ class SmmPagesInspector {
         if (ed && ed.somethingSelected()) ed.replaceSelection(rep);
       }).open();
     };
+
+    // 5. Writing Studio 전체 설정 열기
+    const secSettings = container.createDiv({ cls: 'smm-pi-section' });
+    const openSettingsBtn = secSettings.createEl('button', {
+      cls: 'smm-pi-pill-btn',
+      text: '⚙️ Writing Studio 설정 열기...',
+    });
+    openSettingsBtn.style.cssText = 'width: 100%;';
+    openSettingsBtn.onclick = () => {
+      try {
+        this.app.setting.open();
+        this.app.setting.openTabById(this.plugin.manifest.id);
+      } catch (e) {
+        new Notice('옵시디언 설정 → 커뮤니티 플러그인 → Writing Studio에서 열어 주세요.');
+      }
+    };
   }
 }
 
