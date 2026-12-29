@@ -1367,10 +1367,8 @@ const DEFAULT_SETTINGS = {
   rdSyncVerseColor: false, // 강대상: 성경/인용 색상을 편집 화면과 일치
   rdSyncHeadColor: false,  // 강대상: 제목 색상을 편집 화면과 일치
   docxSyncColors: false,   // 워드: 제목/성경구절 색상을 편집 화면(밝은 테마)과 일치
-  // 편집 화면에서, 몸말 줄 앞에 "설교문 미리보기"와 같은 깊이 표시(✓/-)를 보여줄지
+  // 편집·읽기·미리보기 화면에서 몸말 줄 앞에 깊이 표시(✓/ㆍ/-)를 보여줄지
   edShowVMark: true,
-  // 설교문 미리보기(강대상)에서 깊이 기호(✓/ㆍ/-) 및 0단계 대지 강조를 보여줄지
-  rdShowVMark: true,
   edMarkSize: '', // px, 비어있으면 기본 크기(0.85em 상당) 그대로
   // 줄머리 기호 모양 (대지·소지·세부)
   markStrongIcon: '✓',            // 0단계 대지 줄 아이콘 (✓, ●, ◆, ■, ▶, ★, ◎ 등)
@@ -7647,22 +7645,12 @@ class SmmPagesInspector {
     headDefMark.createSpan({ text: '단계별 기본 기호 (문서 전체)' });
 
     const rShowV = secDefMark.createDiv({ cls: 'smm-pi-row' });
-    rShowV.createSpan({ cls: 'smm-pi-label', text: '편집 화면 깊이 기호 표시' });
+    rShowV.createSpan({ cls: 'smm-pi-label', text: '몸말 줄 깊이 기호 표시' });
     const cShowV = rShowV.createDiv({ cls: 'smm-pi-controls' });
     const chkShowV = cShowV.createEl('input', { type: 'checkbox' });
     chkShowV.checked = s.edShowVMark !== false;
     chkShowV.onchange = async () => {
       s.edShowVMark = chkShowV.checked;
-      await this.saveAndRefresh(true);
-    };
-
-    const rShowRdV = secDefMark.createDiv({ cls: 'smm-pi-row' });
-    rShowRdV.createSpan({ cls: 'smm-pi-label', text: '강대상 미리보기 기호 표시' });
-    const cShowRdV = rShowRdV.createDiv({ cls: 'smm-pi-controls' });
-    const chkShowRdV = cShowRdV.createEl('input', { type: 'checkbox' });
-    chkShowRdV.checked = s.rdShowVMark !== false;
-    chkShowRdV.onchange = async () => {
-      s.rdShowVMark = chkShowRdV.checked;
       await this.saveAndRefresh(true);
     };
 
@@ -10705,7 +10693,7 @@ const SMR_LINE_MARKS = ['✓', 'ㆍ', '-'];
 
 function smrPreserveLineBreaks(md, cfg) {
   const src = String(md == null ? '' : md);
-  const hideVMark = (cfg && cfg.rdShowVMark === false) || smmHasVMarkDisabledFrontmatter(src);
+  const hideVMark = (cfg && cfg.edShowVMark === false) || smmHasVMarkDisabledFrontmatter(src);
   const lines = src.split('\n');
   const out = [];
   let fence = null;
