@@ -3286,7 +3286,7 @@ class SermonMindmapView extends TextFileView {
     if (!SermonMindmapView._versionShown) {
       SermonMindmapView._versionShown = true;
       const v = this.plugin && this.plugin.manifest ? this.plugin.manifest.version : '?';
-      new Notice('설교 마인드맵 v' + v + ' 실행 중');
+      new Notice('Writing Studio v' + v + ' 실행 중');
     }
     const c = this.contentEl;
     c.empty();
@@ -7898,7 +7898,7 @@ class SermonMindmapSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl('h2', { text: '설교 마인드맵 설정' });
+    containerEl.createEl('h2', { text: 'Writing Studio 설정' });
     containerEl.createEl('p', {
       text: '아래 구역들은 평소엔 모두 접혀 있습니다 — 제목을 눌러 펼치면 그 화면의 세부 설정이 나옵니다.',
     }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin: -4px 0 14px 0;';
@@ -13450,13 +13450,13 @@ class SermonMindmapPlugin extends Plugin {
     // 원하는 키를 직접 지정할 수 있다("마인드맵 설정 단축키 지정" 요청).
     this.addCommand({
       id: 'smm-open-settings',
-      name: '설교 마인드맵 설정 열기',
+      name: 'Writing Studio 설정 열기',
       callback: () => {
         try {
           this.app.setting.open();
           this.app.setting.openTabById(this.manifest.id);
         } catch (e) {
-          new Notice('설정 화면을 여는 데 실패했습니다. 옵시디언 설정 → 커뮤니티 플러그인 → 설교 마인드맵에서 열어 주세요.');
+          new Notice('설정 화면을 여는 데 실패했습니다. 옵시디언 설정 → 커뮤니티 플러그인 → Writing Studio에서 열어 주세요.');
         }
       },
     });
@@ -13844,7 +13844,7 @@ class SermonMindmapPlugin extends Plugin {
         const hasStrong = (await ad.exists('_strong')) || (await ad.exists('_strong_json'));
         if (!hasBibles && !hasStrong) {
           const n = new Notice(
-            '📖 [설교마인드맵] 성경·스트롱 원어 데이터가 없습니다.\n여기를 클릭하면 원클릭 자동 설치가 시작됩니다.',
+            '📖 [Writing Studio] 성경·스트롱 원어 데이터가 없습니다.\n여기를 클릭하면 원클릭 자동 설치가 시작됩니다.',
             15000
           );
           if (n && n.noticeEl) {
