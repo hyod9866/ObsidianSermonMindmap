@@ -6408,34 +6408,32 @@ class SmmPagesInspector {
       new Notice('편집 중인 설교문(마크다운) 화면이나 마인드맵 노드를 먼저 클릭해 주세요.');
       return;
     }
-    const sel = ed.listSelections ? ed.listSelections() : null;
-    let startLine, endLine;
-    if (sel && sel.length > 0 && ed.somethingSelected && ed.somethingSelected()) {
-      const s = sel[0];
-      const a = Math.min(s.anchor.line, s.head.line);
-      let b = Math.max(s.anchor.line, s.head.line);
-      const endAnchor = s.anchor.line >= s.head.line ? s.anchor : s.head;
-      if (endAnchor.ch === 0 && b > a) b--;
-      startLine = a;
-      endLine = b;
-    } else {
-      const cur = ed.getCursor();
-      startLine = cur.line;
-      endLine = cur.line;
-    }
-    const total = ed.lineCount();
-    const docLines = [];
-    for (let i = 0; i < total; i++) docLines.push(ed.getLine(i));
-    const updated = smmApplyOutlineMarksToLines(docLines, startLine, endLine, styleId);
-    const oldSlice = docLines.slice(startLine, endLine + 1);
-    const newSlice = updated.slice(startLine, endLine + 1);
-    if (oldSlice.join('\n') !== newSlice.join('\n')) {
-      ed.replaceRange(
-        newSlice.join('\n'),
-        { line: startLine, ch: 0 },
-        { line: endLine, ch: docLines[endLine].length }
-      );
-    }
+    smmRunAfterImeCommit(ed, () => {
+      const sel = ed.listSelections ? ed.listSelections() : null;
+      let startLine, endLine;
+      if (sel && sel.length > 0 && ed.somethingSelected && ed.somethingSelected()) {
+        const s = sel[0];
+        const a = Math.min(s.anchor.line, s.head.line);
+        let b = Math.max(s.anchor.line, s.head.line);
+        const endAnchor = s.anchor.line >= s.head.line ? s.anchor : s.head;
+        if (endAnchor.ch === 0 && b > a) b--;
+        startLine = a;
+        endLine = b;
+      } else {
+        const cur = ed.getCursor();
+        startLine = cur.line;
+        endLine = cur.line;
+      }
+      const total = ed.lineCount();
+      const docLines = [];
+      for (let i = 0; i < total; i++) docLines.push(ed.getLine(i));
+      const updated = smmApplyOutlineMarksToLines(docLines, startLine, endLine, styleId);
+      for (let l = endLine; l >= startLine; l--) {
+        if (docLines[l] !== updated[l]) {
+          smmApplyMinimalLineChange(ed, l, docLines[l], updated[l]);
+        }
+      }
+    });
   }
 
   runHighlightColor(colorKey) {
@@ -16689,24 +16687,67 @@ function smmApplyTextColor(editor, hexOrClear) {
   editor.setCursor({ line: cur.line, ch: cur.ch + openTag.length });
 }
 
+function smmApplyMinimalLineChange(editor, lineNum, oldText, newText) {
+  if (oldText === newText) return;
+  let pre = 0;
+  const minLen = Math.min(oldText.length, newText.length);
+  while (pre < minLen && oldText.charCodeAt(pre) === newText.charCodeAt(pre)) pre++;
+  let oldEnd = oldText.length;
+  let newEnd = newText.length;
+  while (oldEnd > pre && newEnd > pre && oldText.charCodeAt(oldEnd - 1) === newText.charCodeAt(newEnd - 1)) {
+    oldEnd--;
+    newEnd--;
+  }
+  editor.replaceRange(
+    newText.slice(pre, newEnd),
+    { line: lineNum, ch: pre },
+    { line: lineNum, ch: oldEnd }
+  );
+}
+
+function smmRunAfterImeCommit(editor, fn) {
+  const cm = editor && editor.cm;
+  if (cm && cm.composing && cm.contentDOM && typeof cm.contentDOM.blur === 'function') {
+    const savedFrom = editor.getCursor ? { ...editor.getCursor('from') } : null;
+    const savedTo = editor.getCursor ? { ...editor.getCursor('to') } : null;
+    const hadRange = !!(savedFrom && savedTo && (savedFrom.line !== savedTo.line || savedFrom.ch !== savedTo.ch));
+    try { cm.contentDOM.blur(); } catch (e) { /* 무시 */ }
+    setTimeout(() => {
+      try {
+        if (cm.contentDOM && typeof cm.contentDOM.focus === 'function') {
+          cm.contentDOM.focus({ preventScroll: true });
+        }
+        if (savedFrom && editor.getCursor) {
+          const curNow = editor.getCursor();
+          if (curNow && curNow.line === 0 && curNow.ch === 0 && (savedFrom.line > 0 || savedFrom.ch > 0)) {
+            if (hadRange && typeof editor.setSelection === 'function') editor.setSelection(savedFrom, savedTo);
+            else if (typeof editor.setCursor === 'function') editor.setCursor(savedFrom);
+          }
+        }
+      } catch (e) { /* 무시 */ }
+      fn();
+    }, 25);
+    return;
+  }
+  fn();
+}
+
 function smmTransformSelectedLines(editor, lineTransformFn) {
   if (!editor) return;
-  const from = editor.getCursor('from');
-  const to = editor.getCursor('to');
-  const startLine = from.line;
-  const endLine = (to.ch === 0 && to.line > from.line) ? to.line - 1 : to.line;
+  smmRunAfterImeCommit(editor, () => {
+    const from = editor.getCursor('from');
+    const to = editor.getCursor('to');
+    const startLine = from.line;
+    const endLine = (to.ch === 0 && to.line > from.line) ? to.line - 1 : to.line;
 
-  const oldLines = [];
-  const newLines = [];
-  for (let l = startLine; l <= endLine; l++) {
-    const text = editor.getLine(l);
-    oldLines.push(text);
-    newLines.push(lineTransformFn(text));
-  }
-
-  const rangeStart = { line: startLine, ch: 0 };
-  const rangeEnd = { line: endLine, ch: oldLines[oldLines.length - 1].length };
-  editor.replaceRange(newLines.join('\n'), rangeStart, rangeEnd);
+    for (let l = endLine; l >= startLine; l--) {
+      const oldText = editor.getLine(l);
+      const newText = lineTransformFn(oldText);
+      if (newText !== oldText) {
+        smmApplyMinimalLineChange(editor, l, oldText, newText);
+      }
+    }
+  });
 }
 
 const SMM_CYCLE_MARKS = ['●', '■', '◆', '▶', '★', '※'];
