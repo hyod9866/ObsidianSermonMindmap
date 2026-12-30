@@ -6723,6 +6723,13 @@ class SmmPagesInspector {
       cancelAnimationFrame(this._selRaf);
       this._selRaf = null;
     }
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+      this._savingCount = 0;
+      this._saving = false;
+      try { this.plugin.saveData(this.plugin.settings); } catch (e) { /* 무시 */ }
+    }
     if (this.el) {
       this.el.remove();
       this.el = null;
@@ -6851,18 +6858,35 @@ class SmmPagesInspector {
   }
 
   async saveAndRefresh(needsMarkRefresh = false) {
+    this._savingCount = (this._savingCount || 0) + 1;
     this._saving = true;
     try {
-      await this.plugin.saveSettings();
+      // 화면(CSS 변수·스타일)을 디스크 저장보다 먼저 즉시 반영하여 연속 조작 시 딜레이 제거
+      this.plugin.updateMmStyleVars();
       if (needsMarkRefresh) {
         this.plugin.refreshAllMarkViews();
       } else {
-        this.plugin.updateMmStyleVars();
         try { this.plugin.refreshReaders(); } catch (e) { /* 무시 */ }
-        try { this.app.workspace.updateOptions(); } catch (e) { /* 무시 */ }
       }
-    } finally {
-      this._saving = false;
+      // 연속 클릭·컬러피커 드래그 시 디스크 저장 경합과 인스펙터 재렌더링을 막기 위해 디바운스 저장
+      if (this._saveTimer) {
+        clearTimeout(this._saveTimer);
+        this._saveTimer = null;
+        this._savingCount = Math.max(1, this._savingCount - 1);
+      }
+      this._saveTimer = setTimeout(async () => {
+        this._saveTimer = null;
+        try {
+          await this.plugin.saveSettings();
+        } catch (e) { /* 무시 */ }
+        finally {
+          this._savingCount = Math.max(0, (this._savingCount || 1) - 1);
+          this._saving = this._savingCount > 0;
+        }
+      }, 120);
+    } catch (e) {
+      this._savingCount = Math.max(0, (this._savingCount || 1) - 1);
+      this._saving = this._savingCount > 0;
     }
   }
 
@@ -7026,11 +7050,13 @@ class SmmPagesInspector {
     const well = parent.createEl('input', { cls: 'smm-pi-color-well', type: 'color' });
     well.value = '#' + curHex;
     well.title = '#' + curHex;
-    well.oninput = async () => {
+    const applyCol = () => {
       s[settingKey] = smmHexOr(well.value, defClean);
       well.title = well.value;
-      await this.saveAndRefresh(false);
+      this.saveAndRefresh(false);
     };
+    well.oninput = applyCol;
+    well.onchange = applyCol;
 
     const resetBtn = parent.createEl('button', { cls: 'smm-pi-reset-btn', text: '↺' });
     resetBtn.title = defClean ? `기본색(#${defClean})으로 복원` : '테마 기본색으로 초기화';
@@ -7552,11 +7578,13 @@ class SmmPagesInspector {
       const verseWell = cVSz.createEl('input', { cls: 'smm-pi-color-well', type: 'color' });
       verseWell.value = '#' + curVerseHex;
       verseWell.title = s[verseColorKey] ? ('#' + curVerseHex) : `테마 기본색 (#${defVerseFallbackHex})`;
-      verseWell.oninput = async () => {
+      const applyVerseColor = () => {
         s[verseColorKey] = smmHexOr(verseWell.value, '');
         verseWell.title = '#' + s[verseColorKey];
-        await this.saveAndRefresh(false);
+        this.saveAndRefresh(false);
       };
+      verseWell.oninput = applyVerseColor;
+      verseWell.onchange = applyVerseColor;
 
       stVerseSz = this.createStepper(cVSz, {
         value: s.edVerseSize,
@@ -13101,7 +13129,7 @@ class SermonMindmapPlugin extends Plugin {
             if (lightBtn) lightBtn.classList.toggle('is-active', !wantDark);
             if (darkBtn) darkBtn.classList.toggle('is-active', wantDark);
             const active = typeof document !== 'undefined' ? document.activeElement : null;
-            if (!active || !this.pagesInspector.el.contains(active)) {
+            if (!this.pagesInspector._saving && !(this.pagesInspector._savingCount > 0) && (!active || !this.pagesInspector.el.contains(active))) {
               this.pagesInspector.renderBody();
             }
           }
@@ -14284,7 +14312,7 @@ class SermonMindmapPlugin extends Plugin {
     try { if (this.edVerseWatcher) this.edVerseWatcher.refresh(); } catch (e) { /* 무시 */ }
     // 설정 창에서 바꾼 값도 열려 있는 포맷·스타일 인스펙터에 실시간 동기화 (인스펙터 내부 입력 중일 때는 제외)
     try {
-      if (this.pagesInspector && this.pagesInspector.isOpen() && !this.pagesInspector._saving) {
+      if (this.pagesInspector && this.pagesInspector.isOpen() && !this.pagesInspector._saving && !(this.pagesInspector._savingCount > 0)) {
         const active = typeof document !== 'undefined' ? document.activeElement : null;
         if (!active || !this.pagesInspector.el || !this.pagesInspector.el.contains(active)) {
           this.pagesInspector.renderBody();
