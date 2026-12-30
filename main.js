@@ -1416,7 +1416,8 @@ const DEFAULT_SETTINGS = {
   // 들여쓰기 없는(0단계) 줄의 ✓ 표시 — 위 markStrong*와는 독립(이 화면 전용)
   rdMarkColor: 'BF4E14',  // ✓ 아이콘 색
   rdMarkScale: '',         // ✓ 아이콘 크기 배율(em). 비어있으면 1.1(기존)
-  rdMarkLineColor: '',     // ✓ 줄 글자색. 비어있으면 본문 색 그대로
+  rdMarkLineColor: '',     // ✓ 줄 글자색(라이트). 비어있으면 본문 색 그대로
+  rdMarkLineDarkColor: '', // ✓ 줄 글자색(다크). 비어있으면 본문 색 그대로
   rdMarkLineFont: '',      // ✓ 줄 글자 폰트. 비어있으면 본문 글꼴 그대로
   rdMarkLineScale: '',     // ✓ 줄 글자 크기 배율(em). 비어있으면 1(본문과 같게)
   rdFontHead: '',       // 비어있으면 본문 글꼴과 같게
@@ -6850,13 +6851,18 @@ class SmmPagesInspector {
   }
 
   async saveAndRefresh(needsMarkRefresh = false) {
-    await this.plugin.saveSettings();
-    if (needsMarkRefresh) {
-      this.plugin.refreshAllMarkViews();
-    } else {
-      this.plugin.updateMmStyleVars();
-      try { this.plugin.refreshReaders(); } catch (e) { /* 무시 */ }
-      try { this.app.workspace.updateOptions(); } catch (e) { /* 무시 */ }
+    this._saving = true;
+    try {
+      await this.plugin.saveSettings();
+      if (needsMarkRefresh) {
+        this.plugin.refreshAllMarkViews();
+      } else {
+        this.plugin.updateMmStyleVars();
+        try { this.plugin.refreshReaders(); } catch (e) { /* 무시 */ }
+        try { this.app.workspace.updateOptions(); } catch (e) { /* 무시 */ }
+      }
+    } finally {
+      this._saving = false;
     }
   }
 
@@ -7519,12 +7525,15 @@ class SmmPagesInspector {
     vfSel.onchange = async () => {
       if (vfSel.value === '__OFF__') {
         s[vfKey] = false;
-        await this.saveAndRefresh(false);
+        await this.saveAndRefresh(!isReader);
         try { smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
         return;
       }
       s[vfKey] = true;
       if (origVfOnChange) await origVfOnChange();
+      if (!isReader) {
+        try { this.plugin.refreshAllMarkViews(); } catch (e) { /* 무시 */ }
+      }
       try { smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
     };
 
@@ -7639,7 +7648,7 @@ class SmmPagesInspector {
     this.createColorControl(cColor, isReader ? 'rdMarkColor' : 'markStrongColor', 'BF4E14', 'BF4E14');
     cColor.createSpan({ cls: 'smm-pi-sec-sub', text: '문장' });
     if (isReader) {
-      this.createColorControl(cColor, 'rdMarkLineColor', '', activeDark ? 'E8D9A0' : '111827');
+      this.createColorControl(cColor, activeDark ? 'rdMarkLineDarkColor' : 'rdMarkLineColor', '', activeDark ? 'E8D9A0' : '111827');
     } else if (isDark) {
       this.createColorControl(cColor, 'markStrongTextColor', 'E8D9A0', 'E8D9A0');
     } else {
@@ -8762,7 +8771,6 @@ function smmBuildEditorVerseExtension(plugin) {
   const build = (view) => {
     const builder = new RangeSetBuilder();
     try {
-      const verseFontOn = !!(plugin.settings && plugin.settings.edVerseFont);
       const doc = view.state.doc;
       const fmEndLine = smmGetFrontmatterEndLine(doc);
       for (const { from, to } of view.visibleRanges) {
@@ -8771,7 +8779,7 @@ function smmBuildEditorVerseExtension(plugin) {
           const line = doc.lineAt(pos);
           if (!(fmEndLine && line.number <= fmEndLine)) {
             const isQuote = smmIsQuoteEditorLine(line.text);
-            const isVerse = verseFontOn && smmIsVerseEditorLine(line.text);
+            const isVerse = smmIsVerseEditorLine(line.text);
             if (isVerse && isQuote) {
               builder.add(line.from, line.from, verseQuoteMark);
             } else if (isVerse) {
@@ -9322,17 +9330,22 @@ function smmPaintReadingVerses(root, plugin) {
       // `>` 인용 안의 글은 항상 성경구절로 봄 (마인드맵과 같은 기준)
       const inQuote = !!(el.closest && el.closest('blockquote')) || smmIsQuoteEditorLine(ownText);
       if (inQuote !== el.classList.contains('smm-ed-quote')) el.classList.toggle('smm-ed-quote', inQuote);
-      const want = on && (inQuote || smmIsVerseEditorLine(ownText));
-      if (want !== el.classList.contains('smm-ed-verse')) el.classList.toggle('smm-ed-verse', want);
-      if (want) {
+      const isVerseLine = inQuote || smmIsVerseEditorLine(ownText);
+      if (isVerseLine !== el.classList.contains('smm-ed-verse')) el.classList.toggle('smm-ed-verse', isVerseLine);
+      if (isVerseLine) {
         n++;
-        if (el.style.getPropertyValue('font-family') !== stack) {
-          el.style.setProperty('font-family', stack, 'important');
-        }
-        if (/Bold|Heavy|Black/i.test(String((plugin.settings && plugin.settings.mmFontVerse) || ''))) {
-          el.style.setProperty('font-weight', 'bold', 'important');
-        } else if (el.style.fontWeight) {
-          el.style.removeProperty('font-weight');
+        if (on) {
+          if (el.style.getPropertyValue('font-family') !== stack) {
+            el.style.setProperty('font-family', stack, 'important');
+          }
+          if (/Bold|Heavy|Black/i.test(String((plugin.settings && plugin.settings.mmFontVerse) || ''))) {
+            el.style.setProperty('font-weight', 'bold', 'important');
+          } else if (el.style.fontWeight) {
+            el.style.removeProperty('font-weight');
+          }
+        } else {
+          if (el.style.fontFamily) el.style.removeProperty('font-family');
+          if (el.style.fontWeight) el.style.removeProperty('font-weight');
         }
         if (px > 0) el.style.setProperty('font-size', px + 'px', 'important');
         else if (el.style.fontSize) el.style.removeProperty('font-size');
@@ -10104,7 +10117,8 @@ function smmMarkLineCss(s) {
   const f = String(s.markLineFont || '').trim();
   if (f) {
     const st = smmFontStack(f, 'markline');
-    css += `${ed}, ${rv}, ${mm} { font-family: ${st} !important; font-weight: bold !important; line-height: 1.4 !important; }\n`;
+    const mlLh = smmNumOr(s.edLineHeight, 0) > 0 ? smmNumOr(s.edLineHeight, 0) : 1.4;
+    css += `${ed}, ${rv}, ${mm} { font-family: ${st} !important; font-weight: bold !important; line-height: ${mlLh} !important; }\n`;
     css += `${reset} { font-family: var(--font-text) !important; font-weight: normal !important; }\n`;
   }
   const px = smmNumOr(s.markLineSize, 0);
@@ -10129,11 +10143,11 @@ function smmMarkLineCss(s) {
   const lCol = smmHexOr(s.markStrongLightTextColor, '');
   if (lCol) {
     css += `body:not(.theme-dark) ${ed},` +
-      `body:not(.theme-dark) ${ed} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.smm-ed-vmark-strong),` +
+      `body:not(.theme-dark) ${ed} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.smm-ed-vmark-strong):not(font):not([style*="color"]),` +
       `body:not(.theme-dark) ${rv},` +
-      `body:not(.theme-dark) ${rv} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.smm-ed-vmark-strong),` +
+      `body:not(.theme-dark) ${rv} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.smm-ed-vmark-strong):not(font):not([style*="color"]),` +
       `body:not(.theme-dark) ${mm},` +
-      `body:not(.theme-dark) ${mm} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.smm-node-mark-strong){color:#${lCol} !important;}`;
+      `body:not(.theme-dark) ${mm} *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.smm-node-mark-strong):not(font):not([style*="color"]){color:#${lCol} !important;}`;
     css += `body:not(.theme-dark) ${reset}{color:var(--text-normal) !important;}`;
   }
   return css;
@@ -10301,7 +10315,7 @@ function smmEditorVerseCss(s) {
   ].join(',');
   const verseFontName = String((s && s.mmFontVerse) || '').trim();
   const verseWeightRule = /Bold|Heavy|Black/i.test(verseFontName) ? 'font-weight:bold !important;' : '';
-  let css = `${sel}{font-family:${stack} !important;${verseWeightRule}}`;
+  let css = (s && s.edVerseFont !== false) ? `${sel}{font-family:${stack} !important;${verseWeightRule}}` : '';
   if (px > 0) {
     css += `.cm-editor .cm-line.smm-ed-verse,.markdown-source-view .cm-line.smm-ed-verse,.markdown-rendered:not(.smr-flow) .smm-ed-verse,.markdown-preview-view:not(.smr-flow) .smm-ed-verse{font-size:${px}px !important;}`;
   }
@@ -10327,19 +10341,19 @@ function smmEditorVerseCss(s) {
   const qDark = smmHexOr(s && s.edColorDarkQuote, '');
   if (qLight) {
     css += `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote,` +
-      `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.cm-formatting-list):not(.smm-ed-vmark),` +
+      `body:not(.theme-dark) .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.cm-formatting-list):not(.smm-ed-vmark):not(font):not([style*="color"]),` +
       `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) blockquote,` +
-      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark),` +
+      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark):not(font):not([style*="color"]),` +
       `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-quote,` +
-      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark){color:#${qLight} !important;}\n`;
+      `body:not(.theme-dark) .markdown-rendered:not(.smr-flow) .smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark):not(font):not([style*="color"]){color:#${qLight} !important;}\n`;
   }
   if (qDark) {
     css += `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote,` +
-      `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.cm-formatting-list):not(.smm-ed-vmark),` +
+      `body.theme-dark .markdown-source-view.mod-cm6 .cm-line.smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.cm-formatting-list):not(.smm-ed-vmark):not(font):not([style*="color"]),` +
       `body.theme-dark .markdown-rendered:not(.smr-flow) blockquote,` +
-      `body.theme-dark .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark),` +
+      `body.theme-dark .markdown-rendered:not(.smr-flow) blockquote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark):not(font):not([style*="color"]),` +
       `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-quote,` +
-      `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark){color:#${qDark} !important;}\n`;
+      `body.theme-dark .markdown-rendered:not(.smr-flow) .smm-ed-quote *:not(.cm-highlight):not(.smm-hlc):not(mark):not(.smm-verse-ref):not(.list-bullet):not(.smm-ed-vmark):not(font):not([style*="color"]){color:#${qDark} !important;}\n`;
   }
 
   return css;
@@ -10380,8 +10394,6 @@ function smmEditorSpacingCss(s) {
            `.markdown-rendered:not(.smr-flow) .smm-rv-line-row.smm-ed-vline-strong, ` +
            `.markdown-rendered:not(.smr-flow) li.smm-ed-vline-strong, ` +
            `.markdown-rendered:not(.smr-flow) li.smm-rv-body-strong { margin-bottom: ${gap}px !important; }\n`;
-    // 3. 강대상 모드: V 항목(.smr-vline-strong) 아래쪽 여백 적용
-    css += `.smr-root .smr-flow .smr-vline-strong { margin-bottom: ${gap}px !important; display: inline-table; }\n`;
   }
   return css;
 }
@@ -11324,6 +11336,8 @@ function smrStyleVars(s) {
         ? smmFontStack(s.rdFontVerse, 'rdverse')
         : smmFontStackVerse(s.mmFontVerse, 'verse'));
   const body = n(s.rdSizeBody, 26);
+  const rdDark = smrResolveTheme(s.rdTheme) === '어둡게';
+  const rdMlCol = smmHexOr(rdDark ? s.rdMarkLineDarkColor : s.rdMarkLineColor, '');
   const out = {
     '--smr-font-body': bodyFont,
     '--smr-font-head': headFont,
@@ -11336,9 +11350,7 @@ function smrStyleVars(s) {
       : 'var(--smr-font-body)',
     '--smr-mark-color': '#' + smmHexOr(s.rdMarkColor, 'BF4E14'),
     '--smr-mark-scale': smmNumOr(s.rdMarkScale, 1.1) + 'em',
-    '--smr-mark-line-color': String(s.rdMarkLineColor || '').trim()
-      ? '#' + smmHexOr(s.rdMarkLineColor, 'E8D9A0')
-      : 'inherit',
+    '--smr-mark-line-color': rdMlCol ? ('#' + rdMlCol) : 'inherit',
     '--smr-mark-line-scale': smmNumOr(s.rdMarkLineScale, 1) + 'em',
     '--smr-vref-bg': '#' + smmHexOr(s.rdVerseRefBg, 'D9F2C4'),
     '--smr-vref-color': '#' + smmHexOr(s.rdVerseRefColor, '111827'),
@@ -11359,7 +11371,6 @@ function smrStyleVars(s) {
   };
   // 제목 1~6 색: 밝은 테마/어두운 테마를 따로 고른다. 지정하지 않으면 기본 색을 이 코드에서 직접 넣어
   // (styles.css 의 .smr-root.smr-light/.smr-dark 값에 기대지 않음) 미리보기·마인드맵·편집 화면·워드가 같은 색을 쓴다.
-  const rdDark = smrResolveTheme(s.rdTheme) === '어둡게';
   for (let i = 1; i <= 6; i++) {
     let own = '';
     if (s.rdSyncHeadColor) {
@@ -14436,7 +14447,7 @@ class SermonMindmapPlugin extends Plugin {
     try { if (this.edVerseWatcher) this.edVerseWatcher.refresh(); } catch (e) { /* 무시 */ }
     // 설정 창에서 바꾼 값도 열려 있는 포맷·스타일 인스펙터에 실시간 동기화 (인스펙터 내부 입력 중일 때는 제외)
     try {
-      if (this.pagesInspector && this.pagesInspector.isOpen()) {
+      if (this.pagesInspector && this.pagesInspector.isOpen() && !this.pagesInspector._saving) {
         const active = typeof document !== 'undefined' ? document.activeElement : null;
         if (!active || !this.pagesInspector.el || !this.pagesInspector.el.contains(active)) {
           this.pagesInspector.renderBody();
@@ -14555,7 +14566,7 @@ class SermonMindmapPlugin extends Plugin {
           );
         }).join('');
       })() +
-      `--smm-mm-font-verse: ${smmFontStackVerse(s.mmFontVerse, 'verse')};` +
+      `--smm-mm-font-verse: ${s.edVerseFont === false ? mmBodyFont : smmFontStackVerse(s.mmFontVerse, 'verse')};` +
       `--smm-mm-size-verse: ${verseSize};` +
       (() => {
         if (s.mmSyncColors !== false) {
@@ -14575,6 +14586,7 @@ class SermonMindmapPlugin extends Plugin {
       `--smm-ed-size-verse: ${smmNumOr(s.edVerseSize, 0) > 0 ? smmNumOr(s.edVerseSize, 0) + 'px' : 'inherit'};` +
       // 편집 화면의 깊이 표시(✓/-) 글자 크기 — 비워두면 기본 크기(0.85em 상당). 예전 배율 값(1 등)이 남아 있는 경우 오동작 방지
       `--smm-ed-mark-size: ${smmNumOr(s.edMarkSize, 0) >= 6 ? smmNumOr(s.edMarkSize, 0) + 'px' : '0.85em'};` +
+      `--smm-ed-mark-strong-size: ${smmNumOr(s.edMarkSize, 0) >= 6 ? smmNumOr(s.edMarkSize, 0) + 'px' : '1.1em'};` +
       // 들여쓰기 없는(0단계) 줄의 ✓ 표시 — 편집 화면·옵시디언 읽기 보기·마인드맵
       // 공통(smm-ed-vmark-strong, smm-node-mark-strong, smm-ed-vline-strong,
       // smm-node-vline-strong 네 곳에서 씀). "설교문 읽기 모드(강대상)"는 실제

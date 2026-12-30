@@ -610,7 +610,7 @@
 .smm-ed-vmark-strong {
   font-weight: 800;
   color: var(--smm-mark-strong-color, #BF4E14);
-  font-size: var(--smm-mark-strong-scale, 1.1em);
+  font-size: var(--smm-ed-mark-strong-size, var(--smm-mark-strong-scale, 1.1em));
   width: 0.8em;
   margin-right: 0.2em;
   text-align: center;
@@ -1909,7 +1909,6 @@ body .smr-root .smr-flow.markdown-rendered h6,
 .theme-light { --checkbox-color: #1244AF !important; --checkbox-marker-color: #ffffff !important; --checkbox-color-x: #1244AF !important; --checkbox-marker-color-x: #ffffff !important; --checkbox-color-v: #1244AF !important; --checkbox-color-ok: #1244AF !important; --checkbox-color-check: #1244AF !important; }
 .theme-light .markdown-source-view.mod-cm6 .task-list-item-checkbox, .theme-light .markdown-rendered .task-list-item-checkbox { border-color: #1244AF !important; }
 .theme-light .task-list-item-checkbox[data-task] { color: #1244AF !important; }
-.theme-light .smm-node .smm-node-mark-strong { color: #1244AF !important; }
 .smr-root .smr-flow .smm-bracket-text,
 .smr-root .smm-bracket-text,
 .smm-node .smm-bracket-text,
@@ -2081,13 +2080,6 @@ body .markdown-preview-view h3, body .markdown-rendered h3, body .HyperMD-header
 body .markdown-preview-view h4, body .markdown-rendered h4, body .HyperMD-header-4, body .cm-header-4 { color: var(--h4-color, #1E3A8A) !important; }
 body .markdown-preview-view h5, body .markdown-rendered h5, body .HyperMD-header-5, body .cm-header-5 { color: var(--h5-color, #6B21A8) !important; }
 body .markdown-preview-view h6, body .markdown-rendered h6, body .HyperMD-header-6, body .cm-header-6 { color: var(--h6-color, #7A1E3A) !important; }
-
-.smm-node.smm-h1 { color: var(--h1-color, #1244AF) !important; }
-.smm-node.smm-h2 { color: var(--h2-color, #8C3D0B) !important; }
-.smm-node.smm-h3 { color: var(--h3-color, #14532D) !important; }
-.smm-node.smm-h4 { color: var(--h4-color, #1E3A8A) !important; }
-.smm-node.smm-h5 { color: var(--h5-color, #6B21A8) !important; }
-.smm-node.smm-h6 { color: var(--h6-color, #7A1E3A) !important; }
 
 /* ── 4. 시스템 데이터 폴더 파일 탐색기에서 숨김 ───────────────────── */
 .nav-folder:has([data-path="_설교마인드맵_글꼴"]),
