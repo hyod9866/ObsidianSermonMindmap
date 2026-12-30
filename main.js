@@ -1389,6 +1389,7 @@ const DEFAULT_SETTINGS = {
   edCaretWidth: 3,                // 편집 화면 커서 굵기(px)
   edCaretMode: 'red',             // 'red'(기본, 흰 테두리) / auto(배경과 반대색) / magenta / orange / blue / black
   countCands: null,               // 문자·단어 수 계산 방식 후보(편집 화면 숫자와 맞춰 가며 자동으로 좁혀짐)
+  edMobileCount: true,            // 모바일·태블릿(아이패드/갤럭시탭) 편집 화면 하단 단어·글자 수 표시
   edCaretContrast: true,          // 편집 화면 커서가 장절 배지(연두 배경) 위에서도 보이게 (배경과 반대되는 색으로 표시)
   // ---- 한자 변환 ----
   hanjaStyle: 'hanja',            // 'hanja' = 한자만(교회 → 敎會) / 'paren' = 한글(한자)(교회 → 교회(敎會))
@@ -7799,6 +7800,17 @@ class SmmPagesInspector {
       await this.saveAndRefresh(false);
     };
 
+    const rMobCnt = secCaret.createDiv({ cls: 'smm-pi-row' });
+    rMobCnt.createSpan({ cls: 'smm-pi-label', text: '태블릿 편집 글자 수 표시' });
+    const cMobCnt = rMobCnt.createDiv({ cls: 'smm-pi-controls' });
+    const chkMobCnt = cMobCnt.createEl('input', { type: 'checkbox' });
+    chkMobCnt.checked = s.edMobileCount !== false;
+    chkMobCnt.onchange = async () => {
+      s.edMobileCount = chkMobCnt.checked;
+      await this.plugin.saveData(s);
+      try { this.plugin.updateMobileCountPill(); } catch (e) { /* 무시 */ }
+    };
+
     const rCaretStyle = secCaret.createDiv({ cls: 'smm-pi-row' });
     rCaretStyle.createSpan({ cls: 'smm-pi-label', text: '커서 색상 / 굵기(px)' });
     const cCaretStyle = rCaretStyle.createDiv({ cls: 'smm-pi-controls' });
@@ -13465,6 +13477,12 @@ class SermonMindmapPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: 'smm-show-word-count',
+      name: '문서 단어·글자 수 상세 보기',
+      callback: () => this.showWordCountNotice(),
+    });
+
+    this.addCommand({
       id: 'smm-toggle-underline',
       name: '선택된 텍스트 밑줄 활성화/비활성화',
       hotkeys: [{ modifiers: ['Mod'], key: 'U' }],
@@ -13798,13 +13816,29 @@ class SermonMindmapPlugin extends Plugin {
     this.countEl.addClass('smm-count-status');
     this.countEl.style.display = 'none';
     let t1 = null;
+    let tMob = null;
     const soon = (ms) => { window.clearTimeout(t1); t1 = window.setTimeout(() => this.calibrateCount(), ms); };
-    this.register(() => window.clearTimeout(t1));
-    this.registerEvent(this.app.workspace.on('active-leaf-change', () => { this.updateCountStatus(); soon(700); }));
-    this.registerEvent(this.app.workspace.on('layout-change', () => this.updateCountStatus()));
-    this.registerEvent(this.app.workspace.on('editor-change', () => soon(1500)));
+    const soonMob = (ms) => { window.clearTimeout(tMob); tMob = window.setTimeout(() => this.updateMobileCountPill(), ms); };
+    this.register(() => { window.clearTimeout(t1); window.clearTimeout(tMob); });
+    this.registerEvent(this.app.workspace.on('active-leaf-change', () => {
+      this.updateCountStatus();
+      this.updateMobileCountPill();
+      soon(700);
+    }));
+    this.registerEvent(this.app.workspace.on('layout-change', () => {
+      this.updateCountStatus();
+      this.updateMobileCountPill();
+    }));
+    this.registerEvent(this.app.workspace.on('editor-change', () => {
+      soon(1500);
+      soonMob(350);
+    }));
+    if (obsidian.Platform && obsidian.Platform.isMobile) {
+      this.registerDomEvent(document, 'selectionchange', () => soonMob(250));
+    }
     this.app.workspace.onLayoutReady(async () => {
       this.updateCountStatus();
+      this.updateMobileCountPill();
       soon(1500);
       try {
         const ad = this.app.vault.adapter;
@@ -13834,6 +13868,80 @@ class SermonMindmapPlugin extends Plugin {
     this.countEl.setText(r.words.toLocaleString('en-US') + '개 단어 ' + r.chars.toLocaleString('en-US') + '개 문자');
     this.countEl.setAttribute('aria-label', '마인드맵 문서 전체 (공백 포함 문자 수)');
     this.countEl.style.display = '';
+  }
+  removeMobileCountPills() {
+    try {
+      document.querySelectorAll('.smm-mobile-count-pill').forEach((el) => el.remove());
+    } catch (e) { /* 무시 */ }
+    this._mobCountEl = null;
+    this._mobCountHost = null;
+  }
+  updateMobileCountPill() {
+    try {
+      const isMob = !!(obsidian.Platform && obsidian.Platform.isMobile);
+      if (!isMob || this.settings.edMobileCount === false) {
+        this.removeMobileCountPills();
+        return;
+      }
+      const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (!mv || !mv.editor || !mv.contentEl || (mv.getMode && mv.getMode() !== 'source')) {
+        this.removeMobileCountPills();
+        return;
+      }
+      const ed = mv.editor;
+      const isSel = !!(ed.somethingSelected && ed.somethingSelected());
+      const raw = isSel ? ed.getSelection() : ed.getValue();
+      const r = smmCountText(raw, this.settings.countCands);
+      const label = (isSel ? '선택 ' : '') +
+        r.words.toLocaleString('en-US') + ' 단어 · ' +
+        r.chars.toLocaleString('en-US') + '자';
+
+      if (!this._mobCountEl || this._mobCountHost !== mv.contentEl || !this._mobCountEl.isConnected) {
+        this.removeMobileCountPills();
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'smm-mobile-count-pill';
+        pill.setAttribute('aria-label', '글자 수 / 단어 수 (탭하면 상세 보기)');
+        pill.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.showWordCountNotice();
+        });
+        mv.contentEl.appendChild(pill);
+        this._mobCountEl = pill;
+        this._mobCountHost = mv.contentEl;
+      }
+      this._mobCountEl.textContent = label;
+    } catch (e) { /* 무시 */ }
+  }
+  showWordCountNotice() {
+    try {
+      const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+      const smm = (!mv || !mv.editor) ? this.app.workspace.getActiveViewOfType(SermonMindmapView) : null;
+      let raw = '';
+      let isSel = false;
+      if (mv && mv.editor) {
+        isSel = !!(mv.editor.somethingSelected && mv.editor.somethingSelected());
+        raw = isSel ? mv.editor.getSelection() : mv.editor.getValue();
+      } else if (smm && typeof smm.data === 'string') {
+        raw = smm.data;
+      } else {
+        new Notice('열려 있는 노트나 설교문이 없습니다.');
+        return;
+      }
+      const r = smmCountText(raw, this.settings.countCands);
+      const noFm = SMM_COUNT_TEXT.noFm(raw || '');
+      const noSpaceChars = noFm.replace(/\s+/g, '').length;
+      const mins = Math.max(1, Math.round(noSpaceChars / 320));
+      new Notice(
+        `${isSel ? '선택 영역' : '문서 전체'} 글자 수\n` +
+        `• 단어: ${r.words.toLocaleString('en-US')}개\n` +
+        `• 문자(공백 포함): ${r.chars.toLocaleString('en-US')}자\n` +
+        `• 문자(공백 제외): ${noSpaceChars.toLocaleString('en-US')}자\n` +
+        `• 낭독 예상: 약 ${mins}분`,
+        6000
+      );
+    } catch (e) { /* 무시 */ }
   }
   /** 편집 화면에서 옵시디언이 보여주는 숫자와 대조해 계산 방식을 맞춘다 (선택 영역이 있으면 건너뜀) */
   calibrateCount() {
@@ -14084,6 +14192,7 @@ class SermonMindmapPlugin extends Plugin {
         doc.querySelectorAll('.smm-sermon-preview-btn').forEach(b => b.remove());
       }
     } catch (e) { /* 무시 */ }
+    this.removeMobileCountPills();
     try {
       if (this.pagesInspector) {
         this.pagesInspector.close();
