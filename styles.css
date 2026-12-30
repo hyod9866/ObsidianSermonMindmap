@@ -1891,6 +1891,12 @@ body .smr-root .smr-flow.markdown-rendered h6,
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
   outline: 1px solid color-mix(in srgb, var(--smr-text, #333) 12%, transparent);
 }
+/* 모바일·태블릿(갤럭시탭·아이패드): 우측 상단 점 3개(⋮) 메뉴와 겹치지 않도록 아래로 여유 확보 */
+body.is-mobile .smr-ink-bar,
+body.is-tablet .smr-ink-bar {
+  top: 48px;
+  right: 14px;
+}
 .smr-ink-tools { display: none; align-items: flex-start; gap: 2px; flex-wrap: wrap; justify-content: flex-end; }
 .smr-ink-bar.is-open .smr-ink-tools { display: flex; }
 .smr-ink-btn {
