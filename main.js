@@ -1457,7 +1457,10 @@ const DEFAULT_SETTINGS = {
   // "기기 미리보기"로 봐도 실제 아이패드에서 보이는 쪽수·여백과 맞는다.
   rdFixedH: 1086,
   bibleDataDownloadUrl: 'https://github.com/hyod9866/ObsidianSermonMindmap/releases/download/v0.19.0/sermon_bible_data.zip',
-  geminiApiKey: '',     // 구글 AI 스튜디오 무료 Gemini API 키 (이미지 OCR용)
+  geminiApiKey: '',     // AI API 키 (Gemini / OpenAI ChatGPT / Claude 공용)
+  aiProvider: 'auto',   // 'auto' | 'gemini' | 'openai' | 'claude'
+  openaiBaseUrl: '',    // 선택: OpenAI 호환 API 주소 (비우면 https://api.openai.com/v1)
+  openaiModel: '',      // 선택: OpenAI / Claude 모델명 (비우면 기본 모델)
   ocrPrompt: '',        // OCR 맞춤 프롬프트 (비어있으면 기본 성경/설교 특화 프롬프트 사용)
 };
 
@@ -8589,23 +8592,38 @@ class SermonMindmapSettingTab extends PluginSettingTab {
           })
       );
 
-    // AI 이미지 텍스트 변환 (OCR / Gemini) 구역
-    const secOcr = section('🔍 AI 이미지 텍스트 변환 (OCR / Gemini)', false);
+    // AI 이미지 텍스트 변환 (OCR / Gemini · ChatGPT · Claude) 구역
+    const secOcr = section('🔍 AI 이미지 텍스트 변환 (OCR / Gemini · ChatGPT · Claude)', false);
     const ocrDescEl = secOcr.createDiv();
     ocrDescEl.style.cssText = 'font-size: 13px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.5;';
-    ocrDescEl.innerHTML = '스캔된 책이나 교재, 성경 주석 등의 이미지를 최신 Google Gemini AI를 통해 <b>99% 이상의 높은 정확도</b>의 마크다운 텍스트로 즉시 변환합니다.<br>' +
-      'Google AI Studio에서 <b>무료 API 키</b>를 발급받아 입력하시면 하루 수백 장을 완전 무료로 사용하실 수 있습니다. ' +
-      '<a href="https://aistudio.google.com/" target="_blank" style="text-decoration: underline; color: var(--text-accent);">[무료 API 키 발급받기 (aistudio.google.com)]</a>';
+    ocrDescEl.innerHTML = '스캔된 책이나 교재, 성경 주석 등의 이미지를 AI를 통해 <b>99% 이상의 높은 정확도</b>의 마크다운 텍스트로 즉시 변환합니다.<br>' +
+      '<b>Google Gemini</b>(무료 티어)뿐 아니라 <b>OpenAI(ChatGPT)</b>, <b>Claude</b> API 키도 그대로 사용할 수 있습니다. ' +
+      '<a href="https://aistudio.google.com/" target="_blank" style="text-decoration: underline; color: var(--text-accent);">[Gemini 무료 API 키 발급 (aistudio.google.com)]</a>';
+
+    new Setting(secOcr)
+      .setName('AI 제공자')
+      .setDesc('자동 감지를 선택하면 키 앞자리(AIza→Gemini, sk-ant-→Claude, sk-→ChatGPT)로 자동 판별합니다.')
+      .addDropdown((dd) => {
+        dd.addOption('auto', '자동 감지 (권장)')
+          .addOption('gemini', 'Google Gemini')
+          .addOption('openai', 'OpenAI (ChatGPT / 호환 API)')
+          .addOption('claude', 'Anthropic (Claude)')
+          .setValue(this.plugin.settings.aiProvider || 'auto')
+          .onChange(async (val) => {
+            this.plugin.settings.aiProvider = val;
+            await this.plugin.saveSettings();
+          });
+      });
 
     let apiKeyInputEl = null;
     new Setting(secOcr)
-      .setName('Google Gemini API Key')
-      .setDesc('발급받은 Gemini API 키(AIzaSy...)를 입력합니다.')
+      .setName('AI API Key (Gemini / ChatGPT / Claude)')
+      .setDesc('Gemini(AIzaSy...), ChatGPT(sk-...), 또는 Claude(sk-ant-...) API 키를 입력합니다. (Sermon Vault AI · 다듬기 플러그인과도 자동 연동)')
       .addText((text) => {
         apiKeyInputEl = text.inputEl;
         text.inputEl.type = 'password';
         text
-          .setPlaceholder('AIzaSy...')
+          .setPlaceholder('AIzaSy... / sk-... / sk-ant-...')
           .setValue(this.plugin.settings.geminiApiKey || '')
           .onChange(async (val) => {
             this.plugin.settings.geminiApiKey = val.trim();
@@ -8624,6 +8642,19 @@ class SermonMindmapSettingTab extends PluginSettingTab {
       });
 
     new Setting(secOcr)
+      .setName('OpenAI 호환 서버 주소 (선택)')
+      .setDesc('기본 ChatGPT 사용 시 비워두세요. OpenRouter·로컬(Ollama)·호환 엔드포인트 사용 시만 입력합니다.')
+      .addText((text) => {
+        text
+          .setPlaceholder('https://api.openai.com/v1')
+          .setValue(this.plugin.settings.openaiBaseUrl || '')
+          .onChange(async (val) => {
+            this.plugin.settings.openaiBaseUrl = val.trim();
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(secOcr)
       .setName('API 연결 테스트')
       .setDesc('입력한 API 키가 정상적으로 동작하는지 확인합니다.')
       .addButton((btn) => {
@@ -8638,9 +8669,9 @@ class SermonMindmapSettingTab extends PluginSettingTab {
             btn.setDisabled(true);
             btn.setButtonText('확인 중...');
             try {
-              const res = await smmTestGeminiApi(key);
+              const res = await smmTestGeminiApi(key, this.plugin.settings);
               if (res.ok) {
-                new Notice('✅ Gemini API 연결 성공! 정상적으로 이미지 텍스트 변환을 사용할 수 있습니다.');
+                new Notice(`✅ API 연결 성공! (${res.model}) 이미지 텍스트 변환을 사용할 수 있습니다.`);
               } else {
                 new Notice('❌ 연결 실패: ' + (res.error || 'API 키를 다시 확인해 주세요.'));
               }
@@ -15977,11 +16008,70 @@ function smmBytesToBase64(bytes) {
 }
 
 /** Gemini API 연결 상태 테스트 */
-async function smmTestGeminiApi(apiKey) {
+function smmDetectAiProvider(apiKey, opts) {
+  const pref = String((opts && opts.aiProvider) || 'auto').trim().toLowerCase();
+  if (pref === 'gemini' || pref === 'openai' || pref === 'claude') return pref;
+  const k = String(apiKey || '').trim();
+  if (k.startsWith('sk-ant-')) return 'claude';
+  if (k.startsWith('sk-') || k.startsWith('gsk_') || (opts && opts.openaiBaseUrl)) return 'openai';
+  return 'gemini';
+}
+
+async function smmTestGeminiApi(apiKey, opts) {
+  const cleanKey = String(apiKey || '').trim();
+  const provider = smmDetectAiProvider(cleanKey, opts);
+  if (provider === 'openai') {
+    const base = String((opts && opts.openaiBaseUrl) || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+    const model = String((opts && opts.openaiModel) || 'gpt-4o-mini').trim();
+    try {
+      const resp = await obsidian.requestUrl({
+        url: `${base}/chat/completions`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cleanKey}` },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Respond with "OK".' }], max_tokens: 16 }),
+        throw: false
+      });
+      if (resp.status >= 200 && resp.status < 300) return { ok: true, model };
+      try {
+        const j = JSON.parse(resp.text);
+        return { ok: false, error: j?.error?.message || `HTTP ${resp.status}` };
+      } catch (e) {
+        return { ok: false, error: `HTTP ${resp.status}` };
+      }
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  }
+  if (provider === 'claude') {
+    const model = String((opts && opts.openaiModel) || 'claude-3-5-haiku-latest').trim();
+    try {
+      const resp = await obsidian.requestUrl({
+        url: 'https://api.anthropic.com/v1/messages',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': cleanKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true'
+        },
+        body: JSON.stringify({ model, max_tokens: 16, messages: [{ role: 'user', content: 'Respond with "OK".' }] }),
+        throw: false
+      });
+      if (resp.status >= 200 && resp.status < 300) return { ok: true, model };
+      try {
+        const j = JSON.parse(resp.text);
+        return { ok: false, error: j?.error?.message || `HTTP ${resp.status}` };
+      } catch (e) {
+        return { ok: false, error: `HTTP ${resp.status}` };
+      }
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  }
   const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest'];
   let lastMsg = '';
   for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`;
     const body = {
       contents: [
         {
@@ -16013,15 +16103,85 @@ async function smmTestGeminiApi(apiKey) {
   return { ok: false, error: lastMsg };
 }
 
-/** 이미지 바이트 데이터를 Google Gemini 모델로 전송하여 마크다운 텍스트 추출 */
-async function smmPerformGeminiOcr(apiKey, imageBytes, mimeType, customPrompt) {
+/** 이미지 바이트 데이터를 AI 모델(Gemini / ChatGPT / Claude)로 전송하여 마크다운 텍스트 추출 */
+async function smmPerformGeminiOcr(apiKey, imageBytes, mimeType, customPrompt, opts) {
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) {
-    throw new Error('Gemini API 키가 설정되지 않았습니다. [설교 마인드맵 설정]에서 API 키를 입력해 주세요.');
+    throw new Error('AI API 키가 설정되지 않았습니다. [Writing Studio 설정]에서 API 키를 입력해 주세요.');
   }
 
   const promptText = String(customPrompt || '').trim() || SMM_DEFAULT_OCR_PROMPT;
   const b64Data = smmBytesToBase64(imageBytes);
+  const safeMime = mimeType || 'image/jpeg';
+  const provider = smmDetectAiProvider(cleanKey, opts);
+
+  if (provider === 'openai') {
+    const base = String((opts && opts.openaiBaseUrl) || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+    const model = String((opts && opts.openaiModel) || 'gpt-4o-mini').trim();
+    const resp = await obsidian.requestUrl({
+      url: `${base}/chat/completions`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cleanKey}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        max_tokens: 8192,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: promptText },
+            { type: 'image_url', image_url: { url: `data:${safeMime};base64,${b64Data}` } }
+          ]
+        }]
+      }),
+      throw: false
+    });
+    if (resp.status >= 200 && resp.status < 300) {
+      const resJson = JSON.parse(resp.text);
+      const outText = String(resJson?.choices?.[0]?.message?.content || '');
+      if (!outText.trim()) throw new Error('OpenAI 모델에서 텍스트 응답을 받지 못했습니다.');
+      return outText.replace(/^```(?:markdown)?\s*\r?\n/i, '').replace(/\r?\n```\s*$/i, '').trim();
+    }
+    let msg = `HTTP ${resp.status}`;
+    try { msg = JSON.parse(resp.text)?.error?.message || msg; } catch (e) {}
+    throw new Error(`${model} 변환 실패: ${msg}`);
+  }
+
+  if (provider === 'claude') {
+    const model = String((opts && opts.openaiModel) || 'claude-sonnet-4-20250514').trim();
+    const resp = await obsidian.requestUrl({
+      url: 'https://api.anthropic.com/v1/messages',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': cleanKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 8192,
+        temperature: 0.1,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: safeMime, data: b64Data } },
+            { type: 'text', text: promptText }
+          ]
+        }]
+      }),
+      throw: false
+    });
+    if (resp.status >= 200 && resp.status < 300) {
+      const resJson = JSON.parse(resp.text);
+      const outText = (resJson?.content || []).map((c) => c.text || '').join('');
+      if (!outText.trim()) throw new Error('Claude 모델에서 텍스트 응답을 받지 못했습니다.');
+      return outText.replace(/^```(?:markdown)?\s*\r?\n/i, '').replace(/\r?\n```\s*$/i, '').trim();
+    }
+    let msg = `HTTP ${resp.status}`;
+    try { msg = JSON.parse(resp.text)?.error?.message || msg; } catch (e) {}
+    throw new Error(`${model} 변환 실패: ${msg}`);
+  }
 
   // 최신 지원 모델 순차 시도 (무료 티어 할당량이 가장 높은 flash-lite 우선)
   const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest'];
@@ -16153,7 +16313,7 @@ async function smmOcrImageAtCursor(plugin, editor) {
     const apiKey = plugin.settings.geminiApiKey;
     const prompt = plugin.settings.ocrPrompt;
 
-    const resultText = await smmPerformGeminiOcr(apiKey, bytes, mime, prompt);
+    const resultText = await smmPerformGeminiOcr(apiKey, bytes, mime, prompt, plugin.settings);
     notice.hide();
 
     editor.replaceRange(
@@ -16180,7 +16340,7 @@ async function smmOcrSpecificFile(plugin, tfile) {
     const apiKey = plugin.settings.geminiApiKey;
     const prompt = plugin.settings.ocrPrompt;
 
-    const resultText = await smmPerformGeminiOcr(apiKey, bytes, mime, prompt);
+    const resultText = await smmPerformGeminiOcr(apiKey, bytes, mime, prompt, plugin.settings);
     notice.hide();
 
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -16995,7 +17155,7 @@ async function smmOcrClipboardImage(plugin, editor) {
     const mime = imageBlob.type || 'image/png';
     const prompt = plugin.settings.ocrPrompt;
 
-    const resultText = await smmPerformGeminiOcr(apiKey, bytes, mime, prompt);
+    const resultText = await smmPerformGeminiOcr(apiKey, bytes, mime, prompt, plugin.settings);
     notice.hide();
 
     editor.replaceSelection(resultText);
