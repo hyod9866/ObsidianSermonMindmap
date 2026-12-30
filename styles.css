@@ -766,6 +766,19 @@
   overflow-anchor: none;
 }
 .smr-page:last-child { margin-right: 0; }
+/* 2단 보기(양쪽 2쪽 펼침) 가운데 얇은 구분선 */
+.smr-root.smr-two-col:not(.smr-scroll-mode) .smr-clip::after {
+  content: '';
+  position: absolute;
+  top: 40px;
+  bottom: 56px;
+  left: 50%;
+  width: 1px;
+  background: var(--smr-rule, rgba(128, 128, 128, 0.22));
+  opacity: 0.65;
+  pointer-events: none;
+  z-index: 1;
+}
 .smr-page::-webkit-scrollbar { display: none; width: 0; height: 0; } /* 아이패드/크롬/사파리 등 웹킷 계열 */
 /* 각 장의 첫 항목은 위쪽 여백을 없애 장마다 글이 같은 높이에서 시작하게 한다
    (대신 위 padding-top이 최소한의 안전 여백을 담당한다) */

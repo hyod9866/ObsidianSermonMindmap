@@ -1430,6 +1430,7 @@ const DEFAULT_SETTINGS = {
   rdMaxWidth: 1300,     // px 글줄 최대 폭 (0이면 화면 전체)
   rdVerseFont: true,    // 성경구절에 "성경구절 폰트"를 함께 쓰기
   rdScroll: false,      // 위아래 스크롤 모드(장 나누지 않고 쭉 보기)
+  rdTwoCol: false,      // 2단 보기 (양쪽 2쪽 펼침, 2쪽씩 넘김)
   rdAnim: true,         // 넘길 때 밀리는 움직임
   rdShowPage: true,     // 아래쪽 쪽 표시
   rdLockDrawer: true,   // 읽기 모드에서 좌우로 밀 때 옆 서랍(사이드바)이 딸려 나오지 않게
@@ -7325,6 +7326,37 @@ class SmmPagesInspector {
     headSpace.createSpan({ text: '본문 글꼴 · 크기 · 행간 · 여백' });
     headSpace.createSpan({ cls: 'smm-pi-sec-sub', text: isReader ? '강대상 미리보기' : '편집 화면' });
 
+    // 강대상 전용: 페이지 단 구성 (1단 / 2단 - 2쪽씩 넘김)
+    if (isReader) {
+      const rCol = secSpace.createDiv({ cls: 'smm-pi-row' });
+      rCol.createSpan({ cls: 'smm-pi-label', text: '페이지 단 구성' });
+      const cCol = rCol.createDiv({ cls: 'smm-pi-controls' });
+      const btn1 = cCol.createEl('button', {
+        cls: 'smm-pi-pill-btn' + (!s.rdTwoCol ? ' is-active' : ''),
+        text: '1단',
+      });
+      const btn2 = cCol.createEl('button', {
+        cls: 'smm-pi-pill-btn' + (s.rdTwoCol ? ' is-active' : ''),
+        text: '2단 (2쪽씩)',
+      });
+      btn2.title = '가로 화면에서 양쪽 2단을 펼치고 2쪽씩 넘깁니다 (세로 스크롤 모드 자동 해제)';
+      const syncColBtns = () => {
+        btn1.classList.toggle('is-active', !s.rdTwoCol);
+        btn2.classList.toggle('is-active', !!s.rdTwoCol);
+      };
+      btn1.onclick = () => {
+        s.rdTwoCol = false;
+        syncColBtns();
+        this.saveAndRefresh(false);
+      };
+      btn2.onclick = () => {
+        s.rdTwoCol = true;
+        if (s.rdScroll) s.rdScroll = false;
+        syncColBtns();
+        this.saveAndRefresh(false);
+      };
+    }
+
     // 본문 전용 글꼴 (비어있으면 옵시디언 외형 기본 글꼴 그대로 유지)
     const rBFont = secSpace.createDiv({ cls: 'smm-pi-row' });
     rBFont.createSpan({ cls: 'smm-pi-label', text: '본문 전용 글꼴' });
@@ -12553,6 +12585,10 @@ class SermonReaderView extends TextFileView {
       const barH = this.barEl ? this.barEl.offsetHeight : 0;
       const W = Math.max(80, clipW - pad * 2);
       const H = Math.max(80, this.clipEl.clientHeight - pad * 2 - barH);
+      const twoCol = !s.rdScroll && !!s.rdTwoCol;
+      if (this.rootEl) this.rootEl.classList.toggle('smr-two-col', twoCol);
+      const colGap = twoCol ? Math.max(28, Math.min(64, Math.round(pad * 1.6))) : 0;
+      const pageW = twoCol ? Math.max(80, Math.floor((W - colGap) / 2)) : W;
 
       // .smr-page 위쪽에 CSS로 본문 한 줄 높이만큼 여백을 넣어 뒀다
       // (box-sizing: border-box라 상자 자체 크기(H)는 그대로지만, 그 안에서
@@ -12618,7 +12654,7 @@ class SermonReaderView extends TextFileView {
       // 가로 폭까지 그대로 반영된 정확한 높이를 잴 수 있다.
       this.flowEl.style.transform = 'none';
       this.flowEl.style.display = 'block';
-      this.flowEl.style.width = W + 'px';
+      this.flowEl.style.width = pageW + 'px';
       this.flowEl.style.height = 'auto';
       this.flowEl.empty();
       for (const el of topItems) this.flowEl.appendChild(el);
@@ -12767,10 +12803,10 @@ class SermonReaderView extends TextFileView {
       this.flowEl.style.display = 'flex';
       this.flowEl.style.width = '';
       this.flowEl.style.height = H + 'px';
-      this.flowEl.style.setProperty('--smr-gap', gap + 'px');
+      this.flowEl.style.setProperty('--smr-gap', (twoCol ? colGap : gap) + 'px');
       for (const idxGroup of groups) {
         const pageDiv = this.flowEl.createDiv({ cls: 'smr-page' });
-        pageDiv.style.width = W + 'px';
+        pageDiv.style.width = pageW + 'px';
         pageDiv.style.height = H + 'px';
 
         // stack[k] = 이 페이지에서 현재 열려 있는 k+1 단계 깊이의 목록 상자.
@@ -12839,14 +12875,19 @@ class SermonReaderView extends TextFileView {
         }
       }
 
-      this.step = W + gap;
-      this.pages = Math.max(1, groups.length);
+      this.colCount = groups.length;
+      this.spreadSize = twoCol ? 2 : 1;
+      this.step = twoCol ? (pageW + colGap) * 2 : (W + gap);
+      this.pages = twoCol ? Math.max(1, Math.ceil(groups.length / 2)) : Math.max(1, groups.length);
 
       let want = keepPage ? this.page : 0;
       if (focusItemIdx != null) {
-        // 그 항목이 들어간 장(페이지)을 찾아 그 쪽으로 바로 연다
+        // 그 항목이 들어간 장(페이지)을 찾아 그 쪽(2단이면 해당 펼침면)으로 바로 연다
         for (let gi = 0; gi < groups.length; gi++) {
-          if (groups[gi].indexOf(focusItemIdx) !== -1) { want = gi; break; }
+          if (groups[gi].indexOf(focusItemIdx) !== -1) {
+            want = twoCol ? Math.floor(gi / 2) : gi;
+            break;
+          }
         }
         this.initialFocusPage = Math.min(want, this.pages - 1);
       }
@@ -12875,7 +12916,13 @@ class SermonReaderView extends TextFileView {
 
   updateBar() {
     if (!this.numEl) return;
-    this.numEl.setText((this.page + 1) + ' / ' + this.pages);
+    if (this.spreadSize === 2 && this.colCount > 0) {
+      const startCol = this.page * 2 + 1;
+      const endCol = Math.min(this.colCount, startCol + 1);
+      this.numEl.setText((startCol === endCol ? String(startCol) : `${startCol}–${endCol}`) + ' / ' + this.colCount);
+    } else {
+      this.numEl.setText((this.page + 1) + ' / ' + this.pages);
+    }
     // 장이 너무 많으면 점은 생략 (강대상에서 어수선해짐)
     this.dotsEl.empty();
     if (this.pages > 1 && this.pages <= 30) {
