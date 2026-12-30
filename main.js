@@ -7977,52 +7977,6 @@ class SermonMindmapSettingTab extends PluginSettingTab {
     const secDocx = section('원고(.docx) 서식 · 저장 위치', false);
     subhead('서식 — "강단용 원고 만들기 (.docx)" 내보내기에 사용됩니다', secDocx);
 
-    const fontRow = (label, desc, settingKey, fallback, placeholder, target) => {
-      const host = target || containerEl;
-      const setting = new Setting(host)
-        .setName(label)
-        .setDesc(desc)
-        .addText((text) =>
-          text
-            .setPlaceholder(placeholder != null ? placeholder : fallback)
-            .setValue(this.plugin.settings[settingKey])
-            .onChange(async (value) => {
-              this.plugin.settings[settingKey] = value && value.trim() ? value.trim() : fallback;
-              await this.plugin.saveSettings();
-            })
-        )
-        .addButton((btn) =>
-          btn
-            .setButtonText('글꼴 선택')
-            .setTooltip('설교마인드맵 글꼴 폴더의 글꼴 중에서 고르기')
-            .onClick(() => {
-              const fonts = smmListPickableFonts();
-              if (!fonts.length) {
-                new Notice('설교마인드맵 글꼴 폴더(' + (String(this.plugin.settings.rdFontFolder || '').trim() || DEFAULT_SETTINGS.rdFontFolder) + ')에서 불러온 글꼴이 없습니다. 그 폴더에 글꼴 파일(ttf/otf)을 넣고 옵시디언을 다시 열어 주세요.');
-                return;
-              }
-              new SmmFontSuggestModal(this.app, fonts, async (name) => {
-                this.plugin.settings[settingKey] = name;
-                await this.plugin.saveSettings();
-                this.display();
-              }).open();
-            })
-        );
-      // 마인드맵 화면용 글꼴(mmFont...)과 ✓ 줄 글자 폰트(markLineFont)는, 지금 이
-      // 컴퓨터에서 실제로 다른 모양으로 그려지고 있는지 직접 재서 바로 보여줌.
-      // document.fonts.check는 못 찾은 이름에도 종종 true를 돌려줘 믿을 수 없어서,
-      // 실제 화면 폭을 재는 smmFontActuallyRenders를 쓴다. 조용히 기본 글꼴로
-      // 바뀌어버려서 "안 바뀐다"고 오해하던 문제를 화면에서 바로 확인할 수 있게 함.
-      if (settingKey.indexOf('mm') === 0 || settingKey === 'markLineFont') {
-        const curVal = this.plugin.settings[settingKey];
-        if (curVal && String(curVal).trim() && !smmFontActuallyRenders(curVal)) {
-          setting.descEl.createDiv({
-            text: `⚠ "${curVal}" 이름의 글꼴을 이 컴퓨터에서 찾지 못했거나, 찾아도 기본 글꼴과 똑같은 모양으로 그려지고 있습니다. 지금은 기본 글꼴로 대신 표시되고 있는 셈입니다. "글꼴 선택" 버튼으로 다시 고르거나, 아이패드 등 다른 기기에서도 항상 똑같이 보이게 하려면 아래 "설교문 읽기 모드 (강대상) → 번들 글꼴" 폴더에 이 글꼴 파일을 넣어 주세요.`,
-          }).style.cssText = 'color: var(--text-error); font-size: 12px; margin-top: 4px;';
-        }
-      }
-    };
-
     /** 크기(pt/px) 입력 행 — 비워두면 자동(기본값) */
     const sizeRow = (label, desc, settingKey, autoLabel, target) => {
       new Setting(target || containerEl)
@@ -8173,52 +8127,6 @@ class SermonMindmapSettingTab extends PluginSettingTab {
         })
       );
 
-    // 지금 실제로 어떤 글꼴이 적용되는지 바로 보여준다.
-    // "켰는데 아무 변화가 없다"의 대부분은 성경구절 폰트가 본문 글꼴과 같아서 생기는 일이라,
-    // 그 경우를 눈에 보이게 알려준다. 평소엔 잘 안 볼 진단용 정보라 한 번 더 접어 둔다.
-    (() => {
-      const diag = subsection('지금 적용된 값 확인 (진단용)', secEdit);
-      const st = diag.createDiv();
-      st.style.cssText = 'font-size: 12px; line-height: 1.7;';
-      const muted = 'color: var(--text-muted); word-break: break-all;';
-      const stack = smmFontStackVerse(this.plugin.settings.mmFontVerse, 'verse');
-      // 설정 화면을 열 때 한 번 새로 칠하고, 그 결과를 그대로 보여준다.
-      let cnt = { edit: 0, read: 0 };
-      try { cnt = smmPaintAllVerses(this.plugin); } catch (e) { /* 무시 */ }
-
-      // 이 글꼴이 이 컴퓨터에서 정말 다르게 그려지는지 직접 재 본다.
-      // (이름은 맞는데 화면에 반영이 안 되는 경우를 눈에 보이게 하기 위함)
-      let widthNote = '';
-      try {
-        const probe = document.createElement('span');
-        probe.textContent = '태초에 하나님이 천지를 창조하시니라 (창 1:1)';
-        probe.style.cssText = 'position:absolute;left:-9999px;top:-9999px;white-space:pre;font-size:32px;visibility:hidden;';
-        document.body.appendChild(probe);
-        probe.style.fontFamily = 'var(--font-text)';
-        const wBase = probe.getBoundingClientRect().width;
-        probe.style.setProperty('font-family', stack, 'important');
-        const wVerse = probe.getBoundingClientRect().width;
-        document.body.removeChild(probe);
-        widthNote = Math.abs(wVerse - wBase) > 0.5
-          ? '✔ 이 글꼴은 기본 글꼴과 다르게 그려집니다 (적용되면 눈에 보입니다).'
-          : '⚠ 이 글꼴이 기본 글꼴과 똑같이 그려집니다. 글꼴 이름이 컴퓨터에 없거나 기본 글꼴과 같은 글꼴입니다 — 인스펙터 → "성경구절 전용 글꼴"에서 다른 글꼴을 골라 주세요.';
-      } catch (e) { /* 무시 */ }
-
-      st.createDiv({
-        text: `· 적용 방식: ${this.plugin.edVerseMode || '꺼짐'} / 지금 화면에서 성경구절로 인식된 줄 — 편집 화면 ${cnt.edit}줄, 읽기 화면 ${cnt.read}줄`,
-      }).style.cssText = muted;
-      st.createDiv({ text: `· 성경구절 줄에 넣는 글꼴: ${stack}` }).style.cssText = muted;
-      if (widthNote) {
-        st.createDiv({ text: '· ' + widthNote }).style.cssText =
-          widthNote.startsWith('✔') ? muted : 'color: var(--text-error); margin-top: 2px;';
-      }
-      if (cnt.edit === 0 && cnt.read === 0) {
-        st.createDiv({
-          text: 'ℹ 지금 열려 있는 화면에 성경구절 줄이 없습니다. 설교문을 열어 둔 채로 이 설정을 열면 실제 적용 개수가 보입니다.',
-        }).style.cssText = muted;
-      }
-    })();
-
     /* ============ 설교문 읽기 모드 (강대상) ============ */
     const secRead = section('설교문 읽기 모드 (강대상)', false);
     secRead.createEl('p', {
@@ -8252,39 +8160,6 @@ class SermonMindmapSettingTab extends PluginSettingTab {
           });
       });
       return textComp;
-    };
-    /** 읽기 모드용 글꼴 선택 행 */
-    const rdFont = (label, desc, key, ph, target) => {
-      const setting = new Setting(target || secRead).setName(label).setDesc(desc)
-        .addText((t) => {
-          try { t.inputEl.style.minWidth = '11em'; } catch (e) { /* 무시 */ }
-          return t.setPlaceholder(ph || '비우면 기본 글꼴')
-            .setValue(String(this.plugin.settings[key] || ''))
-            .onChange(async (value) => {
-              this.plugin.settings[key] = String(value || '').trim();
-              await rdChanged();
-            });
-        })
-        .addButton((btn) =>
-          btn.setButtonText('글꼴 선택').onClick(() => {
-            const fonts = smmListPickableFonts();
-            if (!fonts.length) { new Notice('설교마인드맵 글꼴 폴더(' + (String(this.plugin.settings.rdFontFolder || '').trim() || DEFAULT_SETTINGS.rdFontFolder) + ')에서 불러온 글꼴이 없습니다. 그 폴더에 글꼴 파일(ttf/otf)을 넣고 옵시디언을 다시 열어 주세요.'); return; }
-            new SmmFontSuggestModal(this.app, fonts, async (name) => {
-              this.plugin.settings[key] = name;
-              await rdChanged();
-              this.display();
-            }).open();
-          })
-        );
-      // 지금 이 기기에 실제로 들어 있는 값과, 이 기기에서 그 글꼴을 찾았는지를 늘 보여 준다.
-      // (입력 칸이 좁아 값이 안 보이고, 컴퓨터와 아이패드의 설정이 서로 다를 수도 있어서
-      // "골랐는데 그대로"인 이유를 바로 알 수 있게)
-      try {
-        const st = setting.descEl.createDiv({ cls: 'smm-font-status' });
-        st.setText(smmFontStatusText(this.plugin.settings[key], key));
-        st.style.cssText = 'font-size: 12px; margin-top: 4px; color: var(--text-accent);';
-        setTimeout(() => { try { st.setText(smmFontStatusText(this.plugin.settings[key], key)); } catch (e) { /* 무시 */ } }, 1500);
-      } catch (e) { /* 무시 */ }
     };
 
     new Setting(secRead)
@@ -8562,19 +8437,6 @@ class SermonMindmapSettingTab extends PluginSettingTab {
             }
           });
       });
-
-    new Setting(secData)
-      .setName('다운로드 URL (고급)')
-      .setDesc('기본 GitHub 릴리즈 외에 별도의 ZIP URL에서 다운로드할 때만 입력합니다.')
-      .addText((text) =>
-        text
-          .setPlaceholder(DEFAULT_SETTINGS.bibleDataDownloadUrl)
-          .setValue(this.plugin.settings.bibleDataDownloadUrl || '')
-          .onChange(async (val) => {
-            this.plugin.settings.bibleDataDownloadUrl = val.trim();
-            await this.plugin.saveSettings();
-          })
-      );
 
     // AI 이미지 텍스트 변환 (OCR / Gemini · ChatGPT · Claude) 구역
     const secOcr = section('🔍 AI 이미지 텍스트 변환 (OCR / Gemini · ChatGPT · Claude)', false);
