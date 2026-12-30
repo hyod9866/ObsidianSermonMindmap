@@ -7242,7 +7242,11 @@ class SmmPagesInspector {
     const s = this.plugin.settings;
     const isDark = this.colorMode === 'dark';
     const isReader = this.textTarget === 'reader';
-    const activeDark = isDark;
+    const rdPinnedMode = isReader && (s.rdTheme === '밝게' || s.rdTheme === '어둡게') ? s.rdTheme : '';
+    const activeDark = rdPinnedMode ? (rdPinnedMode === '어둡게') : isDark;
+    const modeTag = rdPinnedMode
+      ? (activeDark ? '🔒 다크 고정' : '🔒 라이트 고정')
+      : (activeDark ? '🌙 다크' : '☀️ 라이트');
 
     // 편집 화면 vs 강대상 미리보기 대상 전환 바
     const targetBar = container.createDiv({ cls: 'smm-pi-subtabs' });
@@ -7446,7 +7450,7 @@ class SmmPagesInspector {
     const syncHead = isReader && !!s.rdSyncHeadColor;
     headH.createSpan({
       cls: 'smm-pi-sec-sub',
-      text: (activeDark ? '🌙 다크' : '☀️ 라이트') + (isReader ? (syncHead ? ' · 편집색상 연동중' : ' · 강대상') : ' 색상'),
+      text: modeTag + (isReader ? (syncHead ? ' · 편집색상 연동중' : ' · 강대상') : ' 색상'),
     });
 
     const rHFont = secHead.createDiv({ cls: 'smm-pi-row' });
@@ -7508,7 +7512,7 @@ class SmmPagesInspector {
     const secVerse = container.createDiv({ cls: 'smm-pi-section' });
     const headVerse = secVerse.createDiv({ cls: 'smm-pi-sec-head' });
     headVerse.createSpan({ text: '성경구절 · 인용문(>)' });
-    headVerse.createSpan({ cls: 'smm-pi-sec-sub', text: activeDark ? '🌙 다크 기준' : '☀️ 라이트 기준' });
+    headVerse.createSpan({ cls: 'smm-pi-sec-sub', text: modeTag + ' 기준' });
 
     const rVfToggle = secVerse.createDiv({ cls: 'smm-pi-row' });
     rVfToggle.createSpan({ cls: 'smm-pi-label', text: '성경구절 전용 글꼴' });
@@ -7599,7 +7603,7 @@ class SmmPagesInspector {
     headStrong.createSpan({ text: '대지(✓) 줄 문장 · 기호 스타일' });
     headStrong.createSpan({
       cls: 'smm-pi-sec-sub',
-      text: (activeDark ? '🌙 다크' : '☀️ 라이트') + (isReader ? ' · 강대상' : ' 기준'),
+      text: modeTag + (isReader ? ' · 강대상' : ' 기준'),
     });
 
     const rFont = secStrong.createDiv({ cls: 'smm-pi-row' });
@@ -8092,15 +8096,6 @@ class SermonMindmapSettingTab extends PluginSettingTab {
     colorRow('본문 색상', '색상 상자를 눌러서 눈으로 보고 고르세요.', 'docxColorBody', '000000', secDocx);
 
     subhead('제목', secDocx);
-    new Setting(secDocx)
-      .setName('제목 색상을 편집 화면(밝은 테마)과 일치')
-      .setDesc('켜면 워드 내보내기 시 아래 제목 색상 대신 "설교문(편집) 화면"의 밝은 테마 제목 1~6단계 색상을 그대로 씁니다.')
-      .addToggle((tg) =>
-        tg.setValue(!!this.plugin.settings.docxSyncColors).onChange(async (v) => {
-          this.plugin.settings.docxSyncColors = v;
-          await this.plugin.saveSettings();
-        })
-      );
     sizeRow('제목 크기 (pt)', '제목1(#)의 크기입니다. 제목2부터 1pt씩 작아지고 제목5·6은 같은 크기입니다. 비워두면 16pt이며, 그러면 제목1~6이 16 / 15 / 14 / 13 / 12 / 12pt가 됩니다.', 'docxSizeHead', '자동(16)', secDocx);
     {
       const hc = subsection('제목 1~6단계 색상', secDocx);
@@ -8113,15 +8108,6 @@ class SermonMindmapSettingTab extends PluginSettingTab {
     }
 
     subhead('성경구절 및 인용문(>)', secDocx);
-    new Setting(secDocx)
-      .setName('성경구절/인용 색상을 편집 화면(밝은 테마)과 일치')
-      .setDesc('켜면 워드 내보내기 시 아래 성경구절·인용 색상 대신 "설교문(편집) 화면"의 성경구절 및 인용문(>) 색상을 그대로 씁니다. (비어 있으면 본문 색상 사용)')
-      .addToggle((tg) =>
-        tg.setValue(!!this.plugin.settings.docxSyncVerseColor).onChange(async (v) => {
-          this.plugin.settings.docxSyncVerseColor = v;
-          await this.plugin.saveSettings();
-        })
-      );
     sizeRow('성경구절·인용문 크기 (pt)', '비워두면 아래 "기본 글자 크기"를 그대로 씁니다.', 'docxSizeVerse', '자동(기본 크기)', secDocx);
     colorRow('성경구절 색상', '`>` 없는 일반 성경구절 줄의 색상입니다.', 'docxColorVerse', '000000', secDocx);
     colorRow('인용문(>) 색상', '`>`로 시작하는 인용 줄의 색상입니다.', 'docxColorQuote', '00558A', secDocx);
@@ -8142,19 +8128,8 @@ class SermonMindmapSettingTab extends PluginSettingTab {
 
     const secMap = section('마인드맵 화면', false);
     secMap.createEl('p', {
-      text: '마인드맵의 글꼴·글자 크기·글자색은 편집 화면을 그대로 따릅니다(본문, 제목 1~4단계, 성경구절, ✓ 줄 모두). 그래서 여기서는 바꿀 수 없고, 바꾸려면 옵시디언 설정(외형/테마)이나 아래 "설교문(편집) 화면"에서 바꾸면 마인드맵도 함께 바뀝니다. 여기서는 노드 상자의 너비와 미리보기 줄 수만 정합니다.',
+      text: '마인드맵의 글꼴·글자 크기·글자색 및 색상 연동은 상단 "포맷 · 스타일 인스펙터"에서 조절합니다. 여기서는 노드 상자의 너비와 미리보기 줄 수만 정합니다.',
     }).style.cssText = 'color: var(--text-muted); font-size: 12px; margin-bottom: 8px;';
-
-    new Setting(secMap)
-      .setName('편집 화면 색상과 일치')
-      .setDesc('켜면 "설교문(편집) 화면"에서 설정한 제목 및 성경구절 글자 색상을 마인드맵 노드에도 똑같이 반영합니다.')
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.mmSyncColors !== false).onChange(async (v) => {
-          this.plugin.settings.mmSyncColors = v;
-          await this.plugin.saveSettings();
-          this.plugin.updateMmStyleVars();
-        })
-      );
 
     subhead('본문 노드 상자', secMap);
     sizeRow('본문 너비 (px)', '본문(문단) 노드 상자의 최대 너비. 넓힐수록 한 줄에 더 많은 글자가 들어갑니다.', 'mmWidthBody', '420(기본)', secMap);
@@ -8226,7 +8201,7 @@ class SermonMindmapSettingTab extends PluginSettingTab {
         document.body.removeChild(probe);
         widthNote = Math.abs(wVerse - wBase) > 0.5
           ? '✔ 이 글꼴은 기본 글꼴과 다르게 그려집니다 (적용되면 눈에 보입니다).'
-          : '⚠ 이 글꼴이 기본 글꼴과 똑같이 그려집니다. 글꼴 이름이 컴퓨터에 없거나 기본 글꼴과 같은 글꼴입니다 — 위의 "성경구절 폰트 (편집 화면)" 칸에서 다른 글꼴을 골라 주세요.';
+          : '⚠ 이 글꼴이 기본 글꼴과 똑같이 그려집니다. 글꼴 이름이 컴퓨터에 없거나 기본 글꼴과 같은 글꼴입니다 — 인스펙터 → "성경구절 전용 글꼴"에서 다른 글꼴을 골라 주세요.';
       } catch (e) { /* 무시 */ }
 
       st.createDiv({
@@ -8323,7 +8298,7 @@ class SermonMindmapSettingTab extends PluginSettingTab {
           .onChange(async (v) => { this.plugin.settings.rdTheme = v; await rdChanged(); })
       );
     rdNum('목록 들여쓰기 (글자 수)', '목록이 한 단계 내려갈 때마다 들여쓰는 폭입니다. 0.5면 반 글자씩 들어갑니다. 0을 넣으면 들여쓰지 않습니다.', 'rdIndent', '0.5');
-    sizeRow('✓ 기호 크기 배율 (강대상)', '본문 크기 대비 ✓ 기호의 배율입니다(예: 1.1 = 10% 크게). 비워두면 1.1(기존).', 'rdMarkScale', '1.1(기본)', secRead);
+    rdNum('✓ 기호 크기 배율 (강대상)', '본문 크기 대비 ✓ 기호의 배율입니다(예: 1.1 = 10% 크게). 비워두면 1.1(기존).', 'rdMarkScale', '1.1(기본)', secRead);
 
     {
       // 접었다 펼 수 있는 "번들 글꼴" 구역. 평소엔 접어 둬서 설정 화면이 길어지지
