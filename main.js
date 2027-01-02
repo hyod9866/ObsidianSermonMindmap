@@ -13863,11 +13863,16 @@ class SermonMindmapPlugin extends Plugin {
     if (!this.countEl) return;
     let v = null;
     try { v = this.app.workspace.getActiveViewOfType(SermonMindmapView); } catch (e) { v = null; }
-    if (!v || typeof v.data !== 'string') { this.countEl.style.display = 'none'; return; }
+    if (!v || typeof v.data !== 'string') {
+      this.countEl.style.display = 'none';
+      try { document.body.classList.remove('smm-mindmap-count-active'); } catch (e) { /* 무시 */ }
+      return;
+    }
     const r = smmCountText(v.data, this.settings.countCands);
     this.countEl.setText(r.words.toLocaleString('en-US') + '개 단어 ' + r.chars.toLocaleString('en-US') + '개 문자');
     this.countEl.setAttribute('aria-label', '마인드맵 문서 전체 (공백 포함 문자 수)');
     this.countEl.style.display = '';
+    try { document.body.classList.add('smm-mindmap-count-active'); } catch (e) { /* 무시 */ }
   }
   removeMobileCountPills() {
     try {
@@ -14193,6 +14198,7 @@ class SermonMindmapPlugin extends Plugin {
       }
     } catch (e) { /* 무시 */ }
     this.removeMobileCountPills();
+    try { document.body.classList.remove('smm-mindmap-count-active'); } catch (e) { /* 무시 */ }
     try {
       if (this.pagesInspector) {
         this.pagesInspector.close();
